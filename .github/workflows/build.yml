@@ -54,7 +54,7 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel 4
 
-      - name: Test the sound engine
+      - name: Test the sound engine and plugin
         if: ${{ !matrix.cross }}
         run: ctest --test-dir build -C Release --output-on-failure
 

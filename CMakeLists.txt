@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.24)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Oldest macOS that can load the plugin")
 set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "Apple Silicon only")
 
-project(Basslayer VERSION 0.1.0 LANGUAGES C CXX)
+project(Basslayer VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -62,3 +62,17 @@ target_compile_definitions(Basslayer PUBLIC
 target_link_libraries(Basslayer
     PRIVATE juce::juce_audio_utils
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
+
+# Tests of the finished plugin class, using a pretend host
+juce_add_console_app(PluginTests PRODUCT_NAME "PluginTests")
+target_sources(PluginTests PRIVATE tests/PluginTests.cpp source/PluginProcessor.cpp source/PluginEditor.cpp)
+target_compile_definitions(PluginTests PRIVATE
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JucePlugin_Name="Basslayer"
+    JucePlugin_VersionString="${PROJECT_VERSION}")
+target_link_libraries(PluginTests PRIVATE
+    juce::juce_audio_utils
+    juce::juce_recommended_config_flags
+    juce::juce_recommended_warning_flags)
+add_test(NAME PluginTests COMMAND PluginTests)

@@ -33,17 +33,27 @@ public:
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
 
+    // Step lane. The interface writes it and the audio thread reads it, one packed byte per step.
+    basslayer::Step getStep (int index) const;
+    void setStep (int index, const basslayer::Step&);
+    int getPlayingStep() const { return playingStep.load(); } // -1 when the host is stopped
+
     juce::AudioProcessorValueTreeState state;
 
 private:
     basslayer::Params readParams() const;
-    void handleMidi (const juce::MidiMessage&, const basslayer::Params&);
+    basslayer::Lane readLane() const;
+    basslayer::Transport readTransport() const;
 
     basslayer::BassEngine engine;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> outputGain;
 
     std::atomic<float> *tune, *whoopMode, *whoopDepth, *whoopTime, *whoopCurve, *whoopThr, *whoopDir,
-                       *attack, *decay, *sustain, *release, *velLevel, *output;
+                       *attack, *decay, *sustain, *release, *velLevel, *output,
+                       *laneOn, *slideTime, *ratGate, *ratFade, *duckOn, *duckDepth, *duckHold, *duckRel;
+
+    std::array<std::atomic<juce::uint8>, basslayer::numSteps> steps {};
+    std::atomic<int> playingStep { -1 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BasslayerProcessor)
 };

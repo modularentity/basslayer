@@ -2,7 +2,7 @@
 
 A mono bass synth plugin (VST3) for techno, built around a per-note pitch "whoop".
 
-**Status: early development, stage 1.** One sine, the whoop, an envelope and an output level.
+**Status: early development, stage 2.** A sine with whoop, slide, a 16-step lane, ratchets and a beat-synced kick duck.
 Parameters may still change, so bounce to audio anything you want to keep.
 
 ## Install on a Mac (Apple Silicon, macOS 13 or later)
@@ -10,22 +10,34 @@ Parameters may still change, so bounce to audio anything you want to keep.
 1. Open the **Actions** tab and click the newest run. Under Artifacts, download `Basslayer-macOS-AppleSilicon.zip`. You must be signed in to GitHub.
    If it is missing, GitHub had no Apple Silicon machine free. Use `Basslayer-macOS-AppleSilicon-untested.zip`: the same code, cross-compiled on an Intel Mac, so the automatic checks could not run on it.
 2. Unzip it and move `Basslayer.vst3` to `~/Library/Audio/Plug-Ins/VST3`.
-3. The plugin is not notarised by Apple, so clear the download flag once per version, in Terminal:
+3. The plugin is not notarised by Apple, so clear the download flag in Terminal. Do this for every new version, **before** opening Live:
 
        xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Basslayer.vst3
 
-4. In Live, open **Settings > Plug-Ins**, turn on the VST3 system folders and rescan.
+4. In Live, open **Settings > Plug-Ins** and turn on the VST3 system folders. If Basslayer is missing, hold **Option** and click **Rescan**.
+
+To update, quit Live first, replace the file, then repeat step 3.
 
 ## Notes
 
-- Mono, last note wins. Notes restart the sine at phase 0.
+- Mono, last note wins. Notes restart the sine at phase 0, unless they slide.
 - MIDI note 33 is 55 Hz, which Live shows as **A0**.
-- Sound settings are read when a note starts. Output level changes at once.
-- Whoop On: *Every note*, or *Velocity*, which starts at the Whoop Velocity setting and reaches full depth at 127.
+- Sound settings are read when a note starts. Output level and the duck change at once.
+
+### Step lane
+
+- The clip supplies the notes. Each note takes the settings of the nearest 1/16 step, so groove is fine. One lane is one 4/4 bar, counted from the bar line.
+- It works only while the host is playing. While it is on, it replaces Whoop On, Whoop Direction and Whoop Velocity.
+- **Slide** goes on the note you slide *to*. If the two notes touch, or the gap is under about a quarter of a step, the sound carries on without restarting. After a longer gap the note restarts but still glides from the old pitch.
+- **Repeat** splits one step into 2, 3 or 4 hits. Only the first whoops. A repeating step ignores slide, and always fills one step whatever the note length.
+
+### Kick duck
+
+- Dips on every beat while the host is playing, starting 4 ms early. No sidechain needed.
 
 ## Next
 
-Slide, step lane, ratchets and beat-synced ducking, then the timbre section, filter and LFOs.
+The timbre section, then the filter and LFOs.
 
 ## Build it yourself
 
