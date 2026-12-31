@@ -21,6 +21,13 @@ if(NOT BASSLAYER_PLUGIN)
     return()
 endif()
 
+option(BASSLAYER_CROSS "Building on a machine that cannot run the finished plugin" OFF)
+if(BASSLAYER_CROSS)
+    set(manifest FALSE) # writing the VST3 manifest means loading the plugin
+else()
+    set(manifest TRUE)
+endif()
+
 include(FetchContent)
 FetchContent_Declare(JUCE
     GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
@@ -42,6 +49,7 @@ juce_add_plugin(Basslayer
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     VST3_CATEGORIES Instrument Synth
+    VST3_AUTO_MANIFEST ${manifest}
     COPY_PLUGIN_AFTER_BUILD FALSE)
 
 target_sources(Basslayer PRIVATE source/PluginProcessor.cpp source/PluginEditor.cpp)

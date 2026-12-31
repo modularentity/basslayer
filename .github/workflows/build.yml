@@ -28,7 +28,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS-AppleSilicon, os: macos-26 }
+          - { name: macOS-AppleSilicon, os: macos-15 }
+          # GitHub often runs out of Apple Silicon machines. This builds the same arm64 plugin on an
+          # Intel Mac as a fallback. It cannot run the plugin there, so nothing is tested on this job.
+          - { name: macOS-AppleSilicon-untested, os: macos-26-intel, cross: true }
           - { name: Windows, os: windows-2025 }
           - { name: Linux, os: ubuntu-24.04 }
     env:
@@ -46,12 +49,13 @@ jobs:
             libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libxi-dev libegl-dev xvfb
 
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cross && '-DBASSLAYER_CROSS=ON' || '' }}
 
       - name: Build
         run: cmake --build build --config Release --parallel 4
 
       - name: Test the sound engine
+        if: ${{ !matrix.cross }}
         run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Sign for personal use (macOS)
@@ -63,6 +67,7 @@ jobs:
           test "$(lipo -archs "$PLUGIN/Contents/MacOS/Basslayer")" = arm64
 
       - name: Validate the plugin
+        if: ${{ !matrix.cross }}
         run: |
           case "$RUNNER_OS" in
             macOS)   curl -fsSLo pv.zip "$PLUGINVAL/pluginval_macOS.zip";   unzip -q pv.zip; PV=(./pluginval.app/Contents/MacOS/pluginval) ;;
