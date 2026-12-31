@@ -6,7 +6,7 @@ constexpr int cellW = 100, rowH = 134, titleH = 24, headerH = 44, margin = 14;
 const juce::Colour background { 0xff17181b }, panel { 0xff212328 }, accent { 0xffff8a3d }, text { 0xffe6e6e6 };
 }
 
-BasslayerEditor::BasslayerEditor (BasslayerProcessor& p) : AudioProcessorEditor (p), processor (p)
+BasslayerEditor::BasslayerEditor (BasslayerProcessor& p) : AudioProcessorEditor (p), owner (p)
 {
     addRow ("Whoop", { "whoopMode", "whoopDir", "whoopDepth", "whoopTime", "whoopCurve", "whoopThr" });
     addRow ("Envelope", { "attack", "decay", "sustain", "release" });
@@ -22,7 +22,7 @@ void BasslayerEditor::addRow (const juce::String& title, std::initializer_list<c
     for (auto* id : ids)
     {
         auto c = std::make_unique<Control>();
-        auto* param = processor.state.getParameter (id);
+        auto* param = owner.state.getParameter (id);
 
         c->label.setText (param->getName (32), juce::dontSendNotification);
         c->label.setJustificationType (juce::Justification::centred);
@@ -36,7 +36,7 @@ void BasslayerEditor::addRow (const juce::String& title, std::initializer_list<c
             c->box->addItemList (choice->choices, 1);
             c->box->setTitle (param->getName (32));
             addAndMakeVisible (*c->box);
-            c->boxAttachment = std::make_unique<APVTS::ComboBoxAttachment> (processor.state, id, *c->box);
+            c->boxAttachment = std::make_unique<APVTS::ComboBoxAttachment> (owner.state, id, *c->box);
         }
         else
         {
@@ -47,7 +47,7 @@ void BasslayerEditor::addRow (const juce::String& title, std::initializer_list<c
             c->slider->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
             c->slider->setTitle (param->getName (32));
             addAndMakeVisible (*c->slider);
-            c->sliderAttachment = std::make_unique<APVTS::SliderAttachment> (processor.state, id, *c->slider);
+            c->sliderAttachment = std::make_unique<APVTS::SliderAttachment> (owner.state, id, *c->slider);
             if (param->getLabel().isNotEmpty())
                 c->slider->setTextValueSuffix (" " + param->getLabel());
         }

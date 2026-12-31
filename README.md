@@ -7,7 +7,8 @@ Parameters may still change, so bounce to audio anything you want to keep.
 
 ## Install on a Mac (Apple Silicon, macOS 13 or later)
 
-1. Open the **Actions** tab, click the newest run with a green tick, and download `Basslayer-macOS-AppleSilicon.zip`. You must be signed in to GitHub.
+1. Open the **Actions** tab and click the newest run. Under Artifacts, download `Basslayer-macOS-AppleSilicon.zip`. You must be signed in to GitHub.
+   If it is missing, GitHub had no Apple Silicon machine free. Use `Basslayer-macOS-AppleSilicon-untested.zip`: the same code, cross-compiled on an Intel Mac, so the automatic checks could not run on it.
 2. Unzip it and move `Basslayer.vst3` to `~/Library/Audio/Plug-Ins/VST3`.
 3. The plugin is not notarised by Apple, so clear the download flag once per version, in Terminal:
 

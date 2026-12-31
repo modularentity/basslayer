@@ -27,7 +27,7 @@ private:
 
     void addRow (const juce::String& title, std::initializer_list<const char*> ids);
 
-    BasslayerProcessor& processor;
+    BasslayerProcessor& owner;
     std::vector<Row> rows;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BasslayerEditor)
