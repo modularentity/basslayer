@@ -32,7 +32,7 @@ jobs:
           - { name: Windows, os: windows-2025 }
           - { name: Linux, os: ubuntu-24.04 }
     env:
-      ZIP: Basslayer-${{ matrix.name }}.zip
+      ARCHIVE: Basslayer-${{ matrix.name }}.zip
       PLUGIN: build/Basslayer_artefacts/Release/VST3/Basslayer.vst3
 
     steps:
@@ -66,7 +66,7 @@ jobs:
         run: |
           case "$RUNNER_OS" in
             macOS)   curl -fsSLo pv.zip "$PLUGINVAL/pluginval_macOS.zip";   unzip -q pv.zip; PV=(./pluginval.app/Contents/MacOS/pluginval) ;;
-            Windows) curl -fsSLo pv.zip "$PLUGINVAL/pluginval_Windows.zip"; unzip -q pv.zip; PV=(./pluginval.exe) ;;
+            Windows) curl -fsSLo pv.zip "$PLUGINVAL/pluginval_Windows.zip"; 7z x -y pv.zip > /dev/null; PV=(./pluginval.exe) ;;
             Linux)   curl -fsSLo pv.zip "$PLUGINVAL/pluginval_Linux.zip";   unzip -q pv.zip; PV=(xvfb-run -a ./pluginval) ;;
           esac
           "${PV[@]}" --strictness-level 8 --validate-in-process --validate "$PWD/$PLUGIN"
@@ -75,14 +75,14 @@ jobs:
         run: |
           cd "$(dirname "$PLUGIN")"
           case "$RUNNER_OS" in
-            macOS)   ditto -c -k --keepParent Basslayer.vst3 "$GITHUB_WORKSPACE/$ZIP" ;;
-            Windows) 7z a "$GITHUB_WORKSPACE/$ZIP" Basslayer.vst3 ;;
-            Linux)   zip -qr "$GITHUB_WORKSPACE/$ZIP" Basslayer.vst3 ;;
+            macOS)   ditto -c -k --keepParent Basslayer.vst3 "$GITHUB_WORKSPACE/$ARCHIVE" ;;
+            Windows) 7z a "$GITHUB_WORKSPACE/$ARCHIVE" Basslayer.vst3 ;;
+            Linux)   zip -qr "$GITHUB_WORKSPACE/$ARCHIVE" Basslayer.vst3 ;;
           esac
 
       - name: Upload the plugin
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ env.ZIP }}
+          path: ${{ env.ARCHIVE }}
           archive: false
           if-no-files-found: error
