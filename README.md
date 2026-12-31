@@ -2,7 +2,7 @@
 
 A mono bass synth plugin (VST3) for techno, built around a per-note pitch "whoop".
 
-**Status: early development, stage 2.** A sine with whoop, slide, a 16-step lane, ratchets and a beat-synced kick duck.
+**Status: early development, stage 3.** A sine with whoop, slide, a 16-step lane, ratchets, a beat-synced kick duck and a timbre section.
 Parameters may still change, so bounce to audio anything you want to keep.
 
 ## Install on a Mac (Apple Silicon, macOS 13 or later)
@@ -22,7 +22,7 @@ To update, quit Live first, replace the file, then repeat step 3.
 
 - Mono, last note wins. Notes restart the sine at phase 0, unless they slide.
 - MIDI note 33 is 55 Hz, which Live shows as **A0**.
-- Sound settings are read when a note starts. Output level and the duck change at once.
+- Pitch, whoop and envelope settings are read when a note starts. Output, duck, drive, tone, harmonics and most other timbre settings move while a note sounds.
 
 ### Step lane
 
@@ -35,9 +35,20 @@ To update, quit Live first, replace the file, then repeat step 3.
 
 - Dips on every beat while the host is playing, starting 4 ms early. No sidechain needed.
 
+- **Duck Highs**, **Duck Corner** and **Duck Noise** need Timbre On. Then Duck Depth acts below the corner, Duck Highs above it, and Duck Noise on the noise alone. With the timbre section off, Duck Depth acts on the whole sine.
+
+### Timbre
+
+- **Timbre On** switches the whole section, including harmonics, FM, sizzle and noise. Off leaves the pure sine.
+- **Drive Follow** makes the drive fall with the envelope, so tails clean up. **Clean Sine** mixes the undriven sine back in.
+- The harmonics are exact multiples of the note, so they stay in tune. FM uses whole-number ratios for the same reason.
+- **Noise Mode:** *Burst* plays with each note. *Bed* runs constantly while the host plays, for pumping with Duck Noise.
+- These controls stay usable while dimmed, so a sound can be set up before switching it on.
+- Drive, fold, FM and sizzle run at 4x the project's sample rate.
+
 ## Next
 
-The timbre section, then the filter and LFOs.
+A filter with resonance, and two tempo-synced LFOs.
 
 ## Build it yourself
 

@@ -50,7 +50,11 @@ private:
 
     std::atomic<float> *tune, *whoopMode, *whoopDepth, *whoopTime, *whoopCurve, *whoopThr, *whoopDir,
                        *attack, *decay, *sustain, *release, *velLevel, *output,
-                       *laneOn, *slideTime, *ratGate, *ratFade, *duckOn, *duckDepth, *duckHold, *duckRel;
+                       *laneOn, *slideTime, *ratGate, *ratFade, *duckOn, *duckDepth, *duckHold, *duckRel,
+                       *timbreOn, *drive, *asym, *fold, *follow, *clean, *tone, *h2, *h3, *h4, *h5,
+                       *fmAmt, *fmRatio, *fmDecay, *fmSus, *sizzle, *sizzleFreq, *sizzleDec, *sizzleSweep,
+                       *noiseLevel, *noiseType, *noiseMode, *noiseDec, *noiseHP, *noiseLP,
+                       *noiseDuck, *duckHigh, *duckXover;
 
     std::array<std::atomic<juce::uint8>, basslayer::numSteps> steps {};
     std::atomic<int> playingStep { -1 };

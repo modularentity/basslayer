@@ -72,6 +72,43 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     add ("duckHold", "Duck Hold", { 0.0f, 150.0f, 0.1f }, 30.0f, "ms", 0);
     add ("duckRel", "Duck Recovery", logRange (30.0f, 400.0f), 170.0f, "ms", 0);
 
+    since = 3;
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "timbreOn", since }, "Timbre On", false));
+    add ("drive", "Drive", { 0.0f, 36.0f, 0.1f }, 12.0f, "dB", 1);
+    add ("asym", "Asymmetry", { 0.0f, 100.0f, 0.1f }, 20.0f, "%", 0);
+    add ("fold", "Fold", { 0.0f, 100.0f, 0.1f }, 0.0f, "%", 0);
+    add ("follow", "Drive Follow", { 0.0f, 100.0f, 0.1f }, 60.0f, "%", 0);
+    add ("clean", "Clean Sine", { 0.0f, 100.0f, 0.1f }, 35.0f, "%", 0);
+    add ("tone", "Tone", logRange (150.0f, 12000.0f), 1800.0f, "Hz", 0);
+
+    add ("h2", "2nd Harmonic", { 0.0f, 100.0f, 0.1f }, 0.0f, "%", 0);
+    add ("h3", "3rd Harmonic", { 0.0f, 100.0f, 0.1f }, 0.0f, "%", 0);
+    add ("h4", "4th Harmonic", { 0.0f, 100.0f, 0.1f }, 0.0f, "%", 0);
+    add ("h5", "5th Harmonic", { 0.0f, 100.0f, 0.1f }, 0.0f, "%", 0);
+
+    add ("fmAmt", "FM Amount", { 0.0f, 100.0f, 0.1f }, 0.0f, "%", 0);
+    add ("fmRatio", "FM Ratio", { 1.0f, 8.0f, 1.0f }, 2.0f, "x", 0);
+    add ("fmDecay", "FM Decay", logRange (10.0f, 800.0f), 90.0f, "ms", 0);
+    add ("fmSus", "FM Sustain", { 0.0f, 100.0f, 0.1f }, 25.0f, "%", 0);
+
+    add ("sizzle", "Sizzle", { 0.0f, 100.0f, 0.1f }, 0.0f, "%", 0);
+    add ("sizzleFreq", "Sizzle Freq", logRange (1000.0f, 9000.0f), 3500.0f, "Hz", 0);
+    add ("sizzleDec", "Sizzle Decay", logRange (8.0f, 300.0f), 40.0f, "ms", 0);
+    add ("sizzleSweep", "Sizzle Sweep", { -3.0f, 3.0f, 0.01f }, 0.0f, "oct", 2);
+
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "noiseType", since }, "Noise Type",
+                                                              juce::StringArray { "White", "Pink", "Blue", "Crackle", "Digital" }, 0));
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "noiseMode", since }, "Noise Mode",
+                                                              juce::StringArray { "Burst", "Bed" }, 0));
+    add ("noiseLevel", "Noise Level", { 0.0f, 100.0f, 0.1f }, 0.0f, "%", 0);
+    add ("noiseDec", "Noise Decay", logRange (8.0f, 600.0f), 60.0f, "ms", 0);
+    add ("noiseHP", "Noise Low Cut", logRange (200.0f, 12000.0f), 2500.0f, "Hz", 0);
+    add ("noiseLP", "Noise High Cut", logRange (1000.0f, 16000.0f), 12000.0f, "Hz", 0);
+
+    add ("duckHigh", "Duck Highs", { 0.0f, 24.0f, 0.1f }, 4.0f, "dB", 1);
+    add ("duckXover", "Duck Corner", logRange (60.0f, 500.0f), 160.0f, "Hz", 0);
+    add ("noiseDuck", "Duck Noise", { 0.0f, 36.0f, 0.1f }, 12.0f, "dB", 1);
+
     return layout;
 }
 } // namespace
@@ -92,6 +129,18 @@ BasslayerProcessor::BasslayerProcessor()
     ratGate = get ("ratGate");       ratFade = get ("ratFade");
     duckOn = get ("duckOn");         duckDepth = get ("duckDepth");
     duckHold = get ("duckHold");     duckRel = get ("duckRel");
+
+    timbreOn = get ("timbreOn");     drive = get ("drive");           asym = get ("asym");
+    fold = get ("fold");             follow = get ("follow");         clean = get ("clean");
+    tone = get ("tone");             h2 = get ("h2");                 h3 = get ("h3");
+    h4 = get ("h4");                 h5 = get ("h5");
+    fmAmt = get ("fmAmt");           fmRatio = get ("fmRatio");
+    fmDecay = get ("fmDecay");       fmSus = get ("fmSus");
+    sizzle = get ("sizzle");         sizzleFreq = get ("sizzleFreq");
+    sizzleDec = get ("sizzleDec");   sizzleSweep = get ("sizzleSweep");
+    noiseLevel = get ("noiseLevel"); noiseType = get ("noiseType");   noiseMode = get ("noiseMode");
+    noiseDec = get ("noiseDec");     noiseHP = get ("noiseHP");       noiseLP = get ("noiseLP");
+    noiseDuck = get ("noiseDuck");   duckHigh = get ("duckHigh");     duckXover = get ("duckXover");
 }
 
 void BasslayerProcessor::prepareToPlay (double sampleRate, int)
@@ -130,6 +179,33 @@ basslayer::Params BasslayerProcessor::readParams() const
     p.duckDepthDb = duckDepth->load();
     p.duckHoldMs = duckHold->load();
     p.duckRecoveryMs = duckRel->load();
+
+    auto& t = p.timbre;
+    t.on = timbreOn->load() > 0.5f;
+    t.driveDb = drive->load();
+    t.asymmetry = asym->load() / 100.0f;
+    t.fold = fold->load() / 100.0f;
+    t.follow = follow->load() / 100.0f;
+    t.clean = clean->load() / 100.0f;
+    t.toneHz = tone->load();
+    t.harmonics = { h2->load() / 100.0f, h3->load() / 100.0f, h4->load() / 100.0f, h5->load() / 100.0f };
+    t.fmAmount = fmAmt->load() / 100.0f;
+    t.fmRatio = juce::roundToInt (fmRatio->load());
+    t.fmDecayMs = fmDecay->load();
+    t.fmSustain = fmSus->load() / 100.0f;
+    t.sizzle = sizzle->load() / 100.0f;
+    t.sizzleHz = sizzleFreq->load();
+    t.sizzleDecayMs = sizzleDec->load();
+    t.sizzleSweep = sizzleSweep->load();
+    t.noise = noiseLevel->load() / 100.0f;
+    t.noiseType = static_cast<basslayer::NoiseType> (juce::roundToInt (noiseType->load()));
+    t.noiseBed = noiseMode->load() > 0.5f;
+    t.noiseDecayMs = noiseDec->load();
+    t.noiseHpHz = noiseHP->load();
+    t.noiseLpHz = noiseLP->load();
+    t.noiseDuckDb = noiseDuck->load();
+    t.duckHighDb = duckHigh->load();
+    t.duckCornerHz = duckXover->load();
     return p;
 }
 

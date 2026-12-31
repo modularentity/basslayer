@@ -213,6 +213,112 @@ static void laneTests (double sr)
     near ("lane and duck off change nothing", diff, 0.0, 0.0);
 }
 
+// Loudest 2 ms of energy above 1 kHz, in dB: a measure of how clicky a moment is
+static double clickiness (std::vector<double> x, double a, double b, double sr)
+{
+    for (int pass = 0; pass < 4; ++pass)
+    {
+        double low = 0;
+        const double c = 1 - std::exp (-6.2832 * 1000 / sr);
+        for (auto& v : x) { low += c * (v - low); v -= low; }
+    }
+    double worst = 0;
+    const auto w = (size_t) (0.002 * sr);
+    for (auto i = (size_t) (a * sr); i + w < std::min (x.size(), (size_t) (b * sr)); i += w / 4)
+    {
+        double e = 0;
+        for (size_t k = 0; k < w; ++k) e += x[i + k] * x[i + k];
+        worst = std::max (worst, e / (double) w);
+    }
+    return 10 * std::log10 (worst + 1e-20);
+}
+
+// Cutting off an overlapped note must stay well below the new note's own attack
+static void overlapTest (double sr)
+{
+    Params p;
+    p.whoopMode = WhoopMode::off;
+    p.sustain = 1.0f;
+    double cut = -200, attack = -200;
+
+    for (int note : { 33, 36, 40, 45 })
+        for (double cycle : { 0.0, 0.13, 0.31, 0.47, 0.62, 0.81 })
+        {
+            const double at = 0.11 + cycle / 55;
+            const auto both = render (p, { { 0, note, 127 }, { at, note, 127 } }, 0.2, sr);
+            const auto alone = render (p, { { at, note, 127 } }, 0.2, sr);
+            std::vector<double> oldNote (both.size()), newNote (alone.begin(), alone.end());
+            for (size_t i = 0; i < both.size(); ++i) oldNote[i] = (double) both[i] - alone[i];
+            cut = std::max (cut, clickiness (oldNote, at - 0.001, at + 0.014, sr));
+            attack = std::max (attack, clickiness (newNote, at - 0.001, at + 0.014, sr));
+        }
+    check (cut < attack - 12, "overlap click against the attack, dB", cut, attack);
+}
+
+static double harmonicDb (const std::vector<float>& x, double hz, double sr, double from, double length)
+{
+    double re = 0, im = 0, sum = 0;
+    const auto a = (size_t) (from * sr), n = (size_t) (length * sr);
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double w = 0.5 - 0.5 * std::cos (6.283185307 * (double) i / (double) n), ph = 6.283185307 * hz * (double) i / sr;
+        re += w * x[a + i] * std::cos (ph); im += w * x[a + i] * std::sin (ph); sum += w;
+    }
+    return 20 * std::log10 (2 * std::sqrt (re * re + im * im) / sum + 1e-12);
+}
+
+static void timbreTests (double sr)
+{
+    std::printf ("-- timbre, %.0f Hz\n", sr);
+    Params p;
+    p.whoopMode = WhoopMode::off;
+    p.sustain = 1.0f;
+    p.timbre.on = true;
+    p.timbre.toneHz = 12000;
+    p.timbre.driveDb = 0; p.timbre.asymmetry = 0; p.timbre.clean = 0;
+    auto level = [&] (int harmonic) { return harmonicDb (render (p, { { 0, 45, 127 } }, 1.0, sr), 110.0 * harmonic, sr, 0.4, 0.5); };
+
+    // Each harmonic knob adds its own harmonic at 0.6 / 1.3 of full level and leaves the other even or odd ones alone
+    for (int h = 2; h <= 5; ++h)
+    {
+        p.timbre.harmonics = {};
+        const auto before = std::pow (10.0, level (h) / 20);
+        p.timbre.harmonics[(size_t) h - 2] = 1.0f;
+        const auto after = std::pow (10.0, level (h) / 20);
+        check (std::abs (after - 0.6 / 1.3) < before + 0.01, "harmonic " + std::to_string (h) + " level", after, 0.6 / 1.3);
+    }
+    p.timbre.harmonics = {};
+
+    // Drive alone is odd only. Asymmetry brings in the second.
+    p.timbre.driveDb = 18;
+    check (level (3) > -20 && level (2) < -80, "drive adds odd harmonics only, 2nd in dB", level (2), -90);
+    p.timbre.asymmetry = 0.5f;
+    check (level (2) > -30, "asymmetry adds the second, dB", level (2), -20);
+
+    // Nothing folds back: a bright, folded A at 220 Hz has almost no energy between its harmonics
+    p.timbre.driveDb = 24; p.timbre.fold = 0.4f;
+    const auto x = render (p, { { 0, 57, 127 } }, 1.0, sr);
+    double stray = -200;
+    for (int n = 1; n <= 4; ++n) // folded harmonics can only land at these offsets
+        for (double hz = std::fmod (n * sr, 220.0); hz < 16000; hz += 220)
+            if (hz > 40)
+                stray = std::max (stray, harmonicDb (x, hz, sr, 0.4, 0.5));
+    check (stray < -75, "loudest folded harmonic, dB", stray, -90);
+
+    // Switching the section on and off must not jump, and a bed must be silent while the host is stopped
+    p.timbre.noise = 1.0f; p.timbre.noiseBed = true;
+    near ("noise bed while stopped", peak (render (p, {}, 0.5, sr), 0, 1u << 30), 0.0, 1e-9);
+    check (peak (playSteps (p, Lane {}, {}, 4, sr), 0, 1u << 30) > 0.05, "noise bed while playing", peak (playSteps (p, Lane {}, {}, 4, sr), 0, 1u << 30), 0.3);
+
+    p.timbre.noiseBed = false; p.timbre.sizzle = 1.0f; p.timbre.sizzleSweep = 2.0f; p.timbre.fmAmount = 1.0f; p.timbre.fmRatio = 7;
+    p.timbre.harmonics = { 1.0f, 1.0f, 1.0f, 1.0f }; p.timbre.fold = 1.0f; p.timbre.driveDb = 36;
+    const auto extreme = render (p, { { 0, 33, 127 }, { 0.1, 60, 127 }, { 0.2, 24, 127 }, { 0.3, 24, 0 } }, 3.0, sr);
+    bool finite = true;
+    for (auto v : extreme) finite = finite && std::isfinite (v);
+    check (finite && peak (extreme, 0, 1u << 30) < 4, "everything at maximum stays finite", peak (extreme, 0, 1u << 30), 2);
+    near ("and falls silent", peak (extreme, (size_t) (2.5 * sr), extreme.size()), 0.0, 1e-4);
+}
+
 int main()
 {
     for (double sr : { 44100.0, 48000.0, 96000.0 })
@@ -276,7 +382,11 @@ int main()
     }
 
     for (double sr : { 44100.0, 48000.0, 96000.0 })
+    {
         laneTests (sr);
+        overlapTest (sr);
+        timbreTests (sr);
+    }
 
     // Velocity trigger
     Params p;

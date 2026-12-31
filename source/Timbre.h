@@ -1,0 +1,278 @@
+#pragma once
+
+// Building blocks for the timbre section. The curves and scalings come from the Whoop Bass Lab v3 demo.
+// Everything that adds harmonics runs at 4x the host rate, then goes through the Decimator.
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+
+namespace basslayer
+{
+
+constexpr int oversampling = 4;
+constexpr double pi = 3.141592653589793;
+
+// sin (2 pi cycles), several times faster than std::sin and accurate to about -140 dB
+inline double fastSin (double cycles)
+{
+    auto x = cycles - std::floor (cycles + 0.5);                        // -0.5 to 0.5
+    x = x > 0.25 ? 0.5 - x : (x < -0.25 ? -0.5 - x : x);                // fold to a quarter cycle
+    const auto a = x * 2.0 * pi, b = a * a;
+    return a * (1.0 + b * (-1.0 / 6.0 + b * (1.0 / 120.0 + b * (-1.0 / 5040.0 + b * (1.0 / 362880.0 - b / 39916800.0)))));
+}
+
+enum class NoiseType { white = 0, pink = 1, blue = 2, crackle = 3, digital = 4 };
+
+struct TimbreParams
+{
+    bool  on           = false;
+    float driveDb      = 12.0f;
+    float asymmetry    = 0.2f;     // amounts are 0 to 1
+    float fold         = 0.0f;
+    float follow       = 0.6f;     // how far the drive falls with the envelope
+    float clean        = 0.35f;
+    float toneHz       = 1800.0f;
+    std::array<float, 4> harmonics { 0.0f, 0.0f, 0.0f, 0.0f }; // 2nd to 5th
+
+    float fmAmount     = 0.0f;
+    int   fmRatio      = 2;
+    float fmDecayMs    = 90.0f;
+    float fmSustain    = 0.25f;
+
+    float sizzle        = 0.0f;
+    float sizzleHz      = 3500.0f;
+    float sizzleDecayMs = 40.0f;
+    float sizzleSweep   = 0.0f;    // octaves
+
+    float noise        = 0.0f;
+    NoiseType noiseType = NoiseType::white;
+    bool  noiseBed     = false;    // false: a burst on each note
+    float noiseDecayMs = 60.0f;
+    float noiseHpHz    = 2500.0f;
+    float noiseLpHz    = 12000.0f;
+
+    float noiseDuckDb  = 12.0f;
+    float duckHighDb   = 4.0f;
+    float duckCornerHz = 160.0f;
+};
+
+// Second-order filter that stays stable while its settings move (trapezoidal state variable filter).
+class Filter
+{
+public:
+    void reset() { ic1 = ic2 = 0.0; }
+
+    void setLowPass (double hz, double sr)  { setCoefs (hz, sr, 1.0); m0 = 0.0; m1 = 0.0; m2 = 1.0; }
+    void setHighPass (double hz, double sr) { setCoefs (hz, sr, 1.0); m0 = 1.0; m1 = -k; m2 = -1.0; }
+
+    void setLowShelf (double hz, double sr, double gainDb)
+    {
+        const auto a = std::pow (10.0, gainDb / 40.0);
+        setCoefs (hz, sr, 1.0 / std::sqrt (a));
+        m0 = 1.0; m1 = k * (a - 1.0); m2 = a * a - 1.0;
+    }
+
+    double process (double x)
+    {
+        const auto v3 = x - ic2;
+        const auto v1 = a1 * ic1 + a2 * v3;
+        const auto v2 = ic2 + a2 * ic1 + a3 * v3;
+        ic1 = 2.0 * v1 - ic1;
+        ic2 = 2.0 * v2 - ic2;
+        return m0 * x + m1 * v1 + m2 * v2;
+    }
+
+private:
+    void setCoefs (double hz, double sr, double scale)
+    {
+        const auto g = std::tan (pi * std::min (hz, 0.45 * sr) / sr) * scale;
+        a1 = 1.0 / (1.0 + g * (g + k));
+        a2 = g * a1;
+        a3 = g * a2;
+    }
+
+    static constexpr double k = 1.4142135623730951; // Butterworth
+    double ic1 = 0.0, ic2 = 0.0, a1 = 1.0, a2 = 0.0, a3 = 0.0, m0 = 1.0, m1 = 0.0, m2 = 0.0;
+};
+
+// Brings the 4x signal back to the host rate. 8th-order elliptic: flat to 0.42 of the host rate, 80 dB down
+// from 0.585, so nothing folds back below 0.415. It delays the bass by under 2 samples, so none is reported.
+class Decimator
+{
+public:
+    void reset() { state = {}; }
+
+    double process (const std::array<double, oversampling>& in)
+    {
+        double y = 0.0;
+
+        for (auto x : in)
+        {
+            y = x;
+
+            for (size_t s = 0; s < sections.size(); ++s)
+            {
+                const auto& c = sections[s];
+                auto& z = state[s];
+                const auto out = c[0] * y + z[0];
+                z[0] = c[1] * y - c[3] * out + z[1];
+                z[1] = c[2] * y - c[4] * out;
+                y = out;
+            }
+        }
+
+        return y;
+    }
+
+private:
+    static constexpr std::array<std::array<double, 5>, 4> sections { {
+        { 0.0006619592268399111, 0.000866063007769484, 0.0006619592268399111, -1.46769471634756, 0.5564396057989268 },
+        { 1.0, -0.4320479106216048, 1.0, -1.464213348645141, 0.6701565779522528 },
+        { 1.0, -1.020669999157964, 1.0, -1.471208401220845, 0.8150573459591519 },
+        { 1.0, -1.193995961120898, 1.0, -1.507568372218792, 0.9413597710136297 } } };
+
+    std::array<std::array<double, 2>, 4> state {};
+};
+
+// Drive, asymmetry, fold and the harmonic mixer as one curve. The values glide, so automation is smooth.
+class Shaper
+{
+public:
+    void setTarget (const TimbreParams& p)
+    {
+        const auto drive = std::pow (10.0, p.driveDb / 20.0), bias = p.asymmetry * 0.9;
+        const auto offset = std::tanh (bias);
+        const auto peak = std::max ({ std::abs (std::tanh (drive + bias) - offset),
+                                      std::abs (std::tanh (-drive + bias) - offset), 1.0e-6 });
+        double sum = 0.0;
+
+        for (size_t i = 0; i < 4; ++i)
+        {
+            target[i] = 0.6 * p.harmonics[i];
+            sum += p.harmonics[i];
+        }
+
+        target[4] = drive;
+        target[5] = bias;
+        target[6] = offset;
+        target[7] = 1.0 / peak;
+        target[8] = (1.0 + 5.0 * p.fold) / 4.0;
+        target[9] = std::min (1.0, p.fold * 2.0);
+        target[10] = 1.0 / (1.0 + 0.3 * sum);
+        target[11] = p.clean;
+        target[12] = p.follow;
+    }
+
+    void snap()               { now = target; }
+    void glide (double coef)  { for (size_t i = 0; i < now.size(); ++i) now[i] += (target[i] - now[i]) * coef; }
+
+    // x is the raw sine, env the note's envelope. The result still needs multiplying by the envelope.
+    double process (double sine, double env) const
+    {
+        const auto x = sine * (1.0 - now[12] + now[12] * env);
+        const auto y = (std::tanh (now[4] * x + now[5]) - now[6]) * now[7];
+        auto v = now[9] > 1.0e-6 ? (1.0 - now[9]) * y + now[9] * fastSin (y * now[8]) : y;
+
+        // Chebyshev polynomials turn a sine into its pure 2nd to 5th harmonics
+        const auto x2 = x * x;
+        v += now[0] * (2.0 * x2)
+           + now[1] * (4.0 * x2 - 3.0) * x
+           + now[2] * (8.0 * x2 - 8.0) * x2
+           + now[3] * ((16.0 * x2 - 20.0) * x2 + 5.0) * x;
+
+        return v * now[10] + now[11] * sine;
+    }
+
+private:
+    std::array<double, 13> now {}, target {};
+};
+
+// Repeatable noise: it restarts from the same seed, so two bounces of a set match.
+class Noise
+{
+public:
+    void reset (double sampleRate)
+    {
+        seed = 0x9e3779b9u;
+        pink = {};
+        last = held = echo = 0.0;
+        ratio = 48000.0 / sampleRate;
+        counter = 1.0;
+    }
+
+    double next (NoiseType type)
+    {
+        const auto w = random();
+
+        switch (type)
+        {
+            case NoiseType::white:
+                return 0.606 * w;
+
+            case NoiseType::pink:
+            {
+                auto& b = pink;
+                b[0] = 0.99886 * b[0] + w * 0.0555179;
+                b[1] = 0.99332 * b[1] + w * 0.0750759;
+                b[2] = 0.96900 * b[2] + w * 0.1538520;
+                b[3] = 0.86650 * b[3] + w * 0.3104856;
+                b[4] = 0.55000 * b[4] + w * 0.5329522;
+                b[5] = -0.7616 * b[5] - w * 0.0168980;
+                const auto out = b[0] + b[1] + b[2] + b[3] + b[4] + b[5] + b[6] + w * 0.5362;
+                b[6] = w * 0.115926;
+                return 0.11 * pinkScale * out;
+            }
+
+            case NoiseType::blue:
+            {
+                const auto out = (w - last) * 0.5;
+                last = w;
+                return blueScale * out;
+            }
+
+            case NoiseType::crackle:
+            {
+                const auto out = echo;
+                echo = 0.0;
+
+                if (0.5 * (random() + 1.0) < 0.006 * ratio)
+                {
+                    echo = -0.5 * w;
+                    return w;
+                }
+
+                return out;
+            }
+
+            case NoiseType::digital:
+                if ((counter -= ratio) <= 0.0)
+                {
+                    counter += 5.0; // a new value about 9,600 times a second
+                    held = w;
+                }
+                return 0.606 * held;
+        }
+
+        return 0.0;
+    }
+
+    // Set so every type has about the same loudness as in the demo
+    static constexpr double pinkScale = 1.311, blueScale = 0.857;
+
+private:
+    double random() // -1 to 1
+    {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        return seed / 2147483648.0 - 1.0;
+    }
+
+    std::uint32_t seed = 1;
+    std::array<double, 7> pink {};
+    double last = 0.0, held = 0.0, echo = 0.0, ratio = 1.0, counter = 1.0;
+};
+
+} // namespace basslayer

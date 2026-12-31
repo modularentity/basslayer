@@ -7,6 +7,8 @@
 #include <array>
 #include <cmath>
 
+#include "Timbre.h"
+
 namespace basslayer
 {
 
@@ -36,6 +38,8 @@ struct Params
     float duckDepthDb    = 18.0f;
     float duckHoldMs     = 30.0f;
     float duckRecoveryMs = 170.0f;
+
+    TimbreParams timbre;
 };
 
 // One step of the 16-step lane. The host's notes supply pitch, velocity, length and timing.
@@ -79,6 +83,20 @@ inline double whoopAmount (const Params& p, int velocity)
              : 0.0;
 }
 
+// What the voices add up to for one output sample
+struct VoiceSum
+{
+    double dry = 0.0;                                // the plain sine, used while the timbre section is off
+    std::array<double, oversampling> body {}, sizzle {};
+    double noise = 0.0;                              // summed noise envelopes
+};
+
+// Timbre settings that can move while a note sounds
+struct LiveTimbre
+{
+    double fmDepth = 0.0, sizzleGain = 0.0, noiseGain = 0.0;
+};
+
 class Voice
 {
 public:
@@ -95,8 +113,21 @@ public:
         decayCoef = coefFor (std::max (0.002, p.decayMs / 3000.0));
         releaseCoef = coefFor (std::max (0.002, p.releaseMs / 3000.0));
 
+        const auto& t = p.timbre;
+        fmRatio = t.fmRatio;
+        fmSustain = t.fmSustain;
+        fmCoef = coefFor (std::max (0.002, t.fmDecayMs / 3000.0));
+        fmEnv = 1.0;
+        fmPhase = fmOffset = 0.0;
+
+        sizzleIndex = std::clamp (1.2 * t.sizzleHz / targetHz, 12.0, 220.0);
+        sizzleRing.start (coefFor (std::max (0.002, t.sizzleDecayMs / 3000.0)));
+        noiseRing.start (coefFor (std::max (0.002, t.noiseDecayMs / 3000.0)));
+        ringStep = 1.0 / (0.0008 * sr);
+
         phase = 0.0;
         env = 0.0;
+        fadeAge = -1.0;
         stage = Stage::attack;
     }
 
@@ -126,52 +157,48 @@ public:
             stage = Stage::release;
     }
 
-    // A new note has taken over: fade quickly, so two sines never beat against each other.
+    // A new note has taken over. The old one fades along a smooth curve: a sudden cut would click, and a long
+    // overlap would let the two notes beat against each other. Sizzle and noise ring on, as they do in the demo.
     void choke()
     {
-        if (stage != Stage::idle)
-        {
-            stage = Stage::release;
-            releaseCoef = std::min (releaseCoef, coefFor (0.002));
-        }
+        release();
+
+        if (stage != Stage::idle && fadeAge < 0.0)
+            fadeAge = 0.0;
     }
 
-    void kill()                { stage = Stage::idle; }
+    void kill()
+    {
+        stage = Stage::idle;
+        sizzleRing.level = noiseRing.level = 0.0;
+        sizzleRing.rising = noiseRing.rising = false;
+    }
+
     bool isActive() const      { return stage != Stage::idle; }
+    bool isRinging() const     { return sizzleRing.isActive() || noiseRing.isActive(); }
     bool isHeld() const        { return stage == Stage::attack || stage == Stage::decay; }
     int  getNote() const       { return note; }
 
-    float next()
+    void next (VoiceSum& sum, bool timbre, const Shaper& shaper, const LiveTimbre& live)
     {
-        if (stage == Stage::idle)
-            return 0.0f;
+        if (stage == Stage::idle && ! (timbre && isRinging()))
+            return;
 
-        const auto out = std::sin (phase * twoPi) * env * level;
+        const auto hz = currentHz();
+        const auto startEnv = env, startGain = env * fade();
 
-        phase += currentHz() / sr;
-        phase -= std::floor (phase);
+        sum.dry += std::sin (phase * twoPi) * startGain * level;
+
+        const auto startPhase = phase;
+        phase += hz / sr;
         age += 1.0;
         level += (targetLevel - level) * levelCoef;
+        advanceEnvelope();
 
-        switch (stage)
-        {
-            case Stage::attack:
-                env += attackStep;
-                if (env >= 1.0) { env = 1.0; stage = Stage::decay; }
-                break;
-            case Stage::decay:
-                env = sustain + (env - sustain) * decayCoef;
-                if (env < silence) stage = Stage::idle;
-                break;
-            case Stage::release:
-                env *= releaseCoef;
-                if (env < silence) stage = Stage::idle;
-                break;
-            case Stage::idle:
-                break;
-        }
+        if (timbre)
+            addTimbre (sum, shaper, live, startPhase, hz / sr, startEnv, startGain);
 
-        return (float) out;
+        phase -= std::floor (phase);
     }
 
 private:
@@ -194,10 +221,96 @@ private:
         return std::pow (10.0, -p.velToLevelDb * (1.0 - velocity / 127.0) / 20.0);
     }
 
+    // The short envelope behind each sizzle or noise burst
+    struct Ring
+    {
+        void start (double decayCoef) { coef = decayCoef; level = 0.0; rising = true; }
+        bool isActive() const         { return rising || level > 1.0e-3; }
+
+        void advance (double step)
+        {
+            if (! rising)                      level *= coef;
+            else if ((level += step) >= 1.0) { level = 1.0; rising = false; }
+        }
+
+        double level = 0.0, coef = 0.0;
+        bool rising = false;
+    };
+
+    double fade() const
+    {
+        return fadeAge < 0.0 ? 1.0 : 0.5 + 0.5 * std::cos (pi * std::min (1.0, fadeAge / (fadeSeconds * sr)));
+    }
+
+    void advanceEnvelope()
+    {
+        switch (stage)
+        {
+            case Stage::attack:
+                env += attackStep;
+                if (env >= 1.0) { env = 1.0; stage = Stage::decay; }
+                break;
+            case Stage::decay:
+                env = sustain + (env - sustain) * decayCoef;
+                if (env < silence) stage = Stage::idle;
+                break;
+            case Stage::release:
+                env *= releaseCoef;
+                if (env < silence) stage = Stage::idle;
+                break;
+            case Stage::idle:
+                break;
+        }
+
+        if (fadeAge >= 0.0 && (fadeAge += 1.0) >= fadeSeconds * sr)
+            stage = Stage::idle;
+
+        if (stage == Stage::idle)
+            env = 0.0;
+    }
+
+    void addTimbre (VoiceSum& sum, const Shaper& shaper, const LiveTimbre& live,
+                    double startPhase, double cycles, double startEnv, double startGain)
+    {
+        const auto envStep = (env - startEnv) / oversampling, gainStep = (env * fade() - startGain) / oversampling;
+        const auto subCycles = cycles / oversampling;
+        const bool useFm = live.fmDepth > 1.0e-6, useSizzle = live.sizzleGain > 1.0e-6 && sizzleRing.isActive();
+        const auto bend = subCycles * fmRatio * live.fmDepth * fmEnv;
+
+        const auto sizzleCycles = sizzleIndex * sizzleRing.level / twoPi;
+        const bool hasBody = startGain > 0.0 || env > 0.0; // false once only sizzle or noise is ringing
+
+        for (int i = 0; (hasBody || useSizzle) && i < oversampling; ++i)
+        {
+            const auto x = fastSin (startPhase + i * subCycles + fmOffset);
+
+            if (hasBody)
+                sum.body[(size_t) i] += shaper.process (x, startEnv + i * envStep) * (startGain + i * gainStep) * level;
+
+            if (useSizzle)
+                sum.sizzle[(size_t) i] += fastSin (sizzleCycles * x) * level * live.sizzleGain;
+
+            if (useFm) // a second sine at a whole-number ratio bends the pitch of the first
+            {
+                fmOffset += bend * fastSin (fmPhase);
+                fmPhase += subCycles * fmRatio;
+            }
+        }
+
+        fmPhase -= std::floor (fmPhase);
+        fmOffset -= std::floor (fmOffset);
+        fmEnv = fmSustain + (fmEnv - fmSustain) * fmCoef;
+
+        sum.noise += noiseRing.level * level;
+        sizzleRing.advance (ringStep);
+        noiseRing.advance (ringStep);
+    }
+
     double coefFor (double tauSeconds) const { return std::exp (-1.0 / (tauSeconds * sr)); }
 
     static constexpr double twoPi = 6.283185307179586;
     static constexpr double silence = 1.0e-5; // -100 dB
+    static constexpr double fadeSeconds = 0.008;
 
     Stage stage = Stage::idle;
     int note = -1;
@@ -206,12 +319,17 @@ private:
     double slideOctaves = 0.0, slideSamples = 1.0;
     double targetLevel = 1.0, levelCoef = 1.0;
     double env = 0.0, level = 1.0, sustain = 0.0;
-    double attackStep = 1.0, decayCoef = 0.0, releaseCoef = 0.0;
+    double attackStep = 1.0, decayCoef = 0.0, releaseCoef = 0.0, fadeAge = -1.0;
+
+    int fmRatio = 1;
+    double fmPhase = 0.0, fmOffset = 0.0, fmEnv = 0.0, fmSustain = 0.0, fmCoef = 0.0;
+    double sizzleIndex = 12.0, ringStep = 1.0;
+    Ring sizzleRing, noiseRing;
 };
 
-// How far the bass is dipped for a kick on every beat, in dB (0 or negative).
+// Where the kick duck is between open (0) and fully down (1), for a kick on every beat.
 // It depends only on the song position, so every pass of a loop is identical.
-inline double duckGainDb (const Params& p, const Transport& t)
+inline double duckAmount (const Params& p, const Transport& t)
 {
     if (! p.duckOn || ! t.playing)
         return 0.0;
@@ -224,8 +342,154 @@ inline double duckGainDb (const Params& p, const Transport& t)
     const auto recovering = 1.0 - std::pow (u, curve);
     const auto approaching = 1.0 - (beatMs - sinceMs) / leadMs;
 
-    return -p.duckDepthDb * std::max (recovering, approaching);
+    return std::max (recovering, approaching);
 }
+
+inline double duckGainDb (const Params& p, const Transport& t) { return -p.duckDepthDb * duckAmount (p, t); }
+
+// Everything after the voices: filters, the two-band duck and the noise. Runs at the host rate.
+class TimbreSection
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate;
+        glideCoef = 1.0 - std::exp (-1.0 / (0.005 * sr));
+        fadeCoef = 1.0 - std::exp (-1.0 / (0.020 * sr));
+        reset();
+    }
+
+    void reset()
+    {
+        for (auto* f : { &subCut1, &subCut2, &tone1, &tone2, &shelf, &sizzle1, &sizzle2, &noiseHigh, &noiseLow }) f->reset();
+        bodyDown.reset();
+        sizzleDown.reset();
+        noise.reset (sr);
+        subCut1.setHighPass (25.0, sr);
+        subCut2.setHighPass (25.0, sr);
+        duck = bed = 0.0;
+        sweepAge = -1.0;
+        fresh = true;
+    }
+
+    void noteStarted (const TimbreParams& p)
+    {
+        sweepAge = std::abs (p.sizzleSweep) > 0.0f ? 0.0 : -1.0;
+        sweepOctaves = p.sizzleSweep;
+        sweepSamples = std::max (0.01, p.sizzleDecayMs * 0.001) * sr;
+    }
+
+    // Called every few samples. Everything set here glides, so automation does not step.
+    void update (const TimbreParams& p, bool playing)
+    {
+        shaper.setTarget (p);
+        toneTarget = std::log2 (p.toneHz);
+        cornerTarget = std::log2 (p.duckCornerHz);
+        noiseHighTarget = std::log2 (p.noiseHpHz);
+        noiseLowTarget = std::log2 (p.noiseLpHz);
+        sizzleTarget = std::log2 (p.sizzleHz * 0.6);
+        liveTarget = { 4.0 * std::pow (p.fmAmount, 1.4), p.sizzle * 0.22, p.noiseBed ? 0.0 : p.noise * noiseScale };
+        bedTarget = p.noiseBed && playing ? p.noise * noiseScale : 0.0; // a bed must not hiss while Live is stopped
+
+        if (fresh)
+        {
+            fresh = false;
+            shaper.snap();
+            live = liveTarget;
+            toneNow = toneTarget; cornerNow = cornerTarget; sizzleNow = sizzleTarget;
+            noiseHighNow = noiseHighTarget; noiseLowNow = noiseLowTarget;
+            setFilters();
+        }
+    }
+
+    const Shaper& getShaper() const    { return shaper; }
+    const LiveTimbre& getLive() const  { return live; }
+    bool isBedSounding() const         { return bed > 1.0e-6 || bedTarget > 0.0; }
+
+    double process (const VoiceSum& in, const Params& p, double duckTarget)
+    {
+        const auto& t = p.timbre;
+
+        shaper.glide (glideCoef);
+        live.fmDepth += (liveTarget.fmDepth - live.fmDepth) * glideCoef;
+        live.sizzleGain += (liveTarget.sizzleGain - live.sizzleGain) * glideCoef;
+        live.noiseGain += (liveTarget.noiseGain - live.noiseGain) * glideCoef;
+        bed += (bedTarget - bed) * fadeCoef;
+
+        const bool moved = glideTo (toneNow, toneTarget) | glideTo (cornerNow, cornerTarget) | glideTo (sizzleNow, sizzleTarget)
+                         | glideTo (noiseHighNow, noiseHighTarget) | glideTo (noiseLowNow, noiseLowTarget);
+
+        if (moved)
+            setFilters();
+
+        if (sweepAge >= 0.0)
+        {
+            const auto left = std::max (0.0, 1.0 - sweepAge / sweepSamples);
+            setSizzleFilter (sizzleNow + sweepOctaves * left);
+            sweepAge = left > 0.0 ? sweepAge + 1.0 : -1.0;
+        }
+
+        // Low band dips by Depth, everything else by High Depth. The limit only acts when the position jumps.
+        const auto maxMove = 1.0 / (0.0015 * sr);
+        const auto before = duck;
+        duck += std::clamp (duckTarget - duck, -maxMove, maxMove);
+
+        if (moved || std::abs (duck - before) > 0.0 || std::abs (duck) > 0.0)
+            shelf.setLowShelf (std::exp2 (cornerNow), sr, -(p.duckDepthDb - t.duckHighDb) * duck);
+
+        const auto highGain = 1.0 - (1.0 - std::pow (10.0, -t.duckHighDb / 20.0)) * duck;
+        const auto noiseGain = 1.0 - (1.0 - std::pow (10.0, -t.noiseDuckDb / 20.0)) * duck;
+
+        const auto body = tone2.process (tone1.process (subCut2.process (subCut1.process (bodyDown.process (in.body)))));
+        const auto sizzle = sizzle2.process (sizzle1.process (sizzleDown.process (in.sizzle)));
+        const auto hiss = in.noise * live.noiseGain + bed;
+        const auto noiseIn = hiss > 1.0e-7 ? noise.next (t.noiseType) * hiss : 0.0;
+
+        return (shelf.process (body) + sizzle) * highGain + noiseLow.process (noiseHigh.process (noiseIn)) * noiseGain;
+    }
+
+private:
+    bool glideTo (double& value, double goal)
+    {
+        if (std::abs (goal - value) < 1.0e-6)
+            return false;
+
+        value += (goal - value) * glideCoef;
+        return true;
+    }
+
+    void setFilters()
+    {
+        tone1.setLowPass (std::exp2 (toneNow), sr);
+        tone2.setLowPass (std::exp2 (toneNow), sr);
+        shelf.setLowShelf (std::exp2 (cornerNow), sr, 0.0);
+        noiseHigh.setHighPass (std::exp2 (noiseHighNow), sr);
+        noiseLow.setLowPass (std::exp2 (noiseLowNow), sr);
+        setSizzleFilter (sizzleNow);
+    }
+
+    void setSizzleFilter (double octaves)
+    {
+        const auto hz = std::max (60.0, std::exp2 (octaves));
+        sizzle1.setHighPass (hz, sr);
+        sizzle2.setHighPass (hz, sr);
+    }
+
+    static constexpr double noiseScale = 0.3;
+
+    Shaper shaper;
+    LiveTimbre live, liveTarget;
+    Noise noise;
+    Decimator bodyDown, sizzleDown;
+    Filter subCut1, subCut2, tone1, tone2, shelf, sizzle1, sizzle2, noiseHigh, noiseLow;
+
+    double sr = 48000.0, glideCoef = 1.0, fadeCoef = 1.0;
+    double toneNow = 0.0, toneTarget = 0.0, cornerNow = 0.0, cornerTarget = 0.0, sizzleNow = 0.0, sizzleTarget = 0.0;
+    double noiseHighNow = 0.0, noiseHighTarget = 0.0, noiseLowNow = 0.0, noiseLowTarget = 0.0;
+    double duck = 0.0, bed = 0.0, bedTarget = 0.0;
+    double sweepAge = -1.0, sweepOctaves = 0.0, sweepSamples = 1.0;
+    bool fresh = true;
+};
 
 // Mono, last note wins. The other voices only hold short fade-outs of earlier notes.
 class BassEngine
@@ -234,11 +498,17 @@ public:
     void prepare (double sampleRate)
     {
         sr = sampleRate;
+        timbre.prepare (sampleRate);
         reset();
     }
 
     void reset()
     {
+        timbre.reset();
+        mix = 0.0;
+        untilUpdate = 0;
+        started = false;
+
         for (auto& v : voices)
             v.kill();
 
@@ -328,16 +598,43 @@ public:
     {
         runTimers();
 
-        float sum = 0.0f;
+        // Switching the timbre section crossfades over 10 ms. While it is fully off it costs nothing.
+        const auto mixTarget = p.timbre.on ? 1.0 : 0.0;
+
+        if (! started)
+        {
+            started = true;
+            mix = mixTarget;
+        }
+
+        if (mix <= 0.0 && mixTarget > 0.0)
+        {
+            timbre.reset();
+            untilUpdate = 0;
+        }
+
+        mix += std::clamp (mixTarget - mix, -1.0 / (0.010 * sr), 1.0 / (0.010 * sr));
+        const bool useTimbre = mix > 0.0;
+
+        if (useTimbre && --untilUpdate < 0)
+        {
+            timbre.update (p.timbre, t.playing);
+            untilUpdate = 15;
+        }
+
+        VoiceSum sum;
 
         for (auto& v : voices)
-            sum += v.next();
+            v.next (sum, useTimbre, timbre.getShaper(), timbre.getLive());
 
         // The limit is faster than any normal dip. It only acts when the position jumps or ducking is switched.
         const auto maxMove = 24.0 / (0.001 * sr);
         duckDb += std::clamp (duckGainDb (p, t) - duckDb, -maxMove, maxMove);
 
-        return std::abs (duckDb) > 0.0 ? sum * (float) std::pow (10.0, duckDb / 20.0) : sum;
+        const auto plain = (float) sum.dry;
+        const auto dry = std::abs (duckDb) > 0.0 ? plain * (float) std::pow (10.0, duckDb / 20.0) : plain;
+
+        return useTimbre ? (float) (dry * (1.0 - mix) + timbre.process (sum, p, duckAmount (p, t)) * mix) : dry;
     }
 
 private:
@@ -355,6 +652,7 @@ private:
 
         currentIndex = (currentIndex + 1) % (int) voices.size();
         current().start (p, note, velocity, whoop, rise, slideFromHz, sr);
+        timbre.noteStarted (p.timbre);
     }
 
     void runTimers()
@@ -378,7 +676,11 @@ private:
         }
     }
 
-    std::array<Voice, 8> voices;
+    std::array<Voice, 16> voices; // enough for long sizzle and noise tails under fast ratchets
+    TimbreSection timbre;
+    double mix = 0.0;
+    int untilUpdate = 0;
+    bool started = false;
     int currentIndex = 0;
     double sr = 48000.0, lastHz = 0.0, duckDb = 0.0;
     int startStep = -1;

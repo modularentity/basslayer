@@ -79,6 +79,7 @@ int main (int argc, char** argv)
         set (p, "laneOn", 1); set (p, "duckOn", 1);
         p.setStep (3, { 2, false, false, 1 }); p.setStep (6, { 1, true, false, 1 });
         p.setStep (7, { 0, false, true, 1 });  p.setStep (11, { 0, false, false, 3 }); p.setStep (15, { 2, false, true, 4 });
+        if (juce::File (argv[2]).getFileName().contains ("on")) set (p, "timbreOn", 1);
         play (p, {}, 6.2, true, 512);
         std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
         juce::File file (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
@@ -109,6 +110,14 @@ int main (int argc, char** argv)
         check (difference (full, play (p, notes, 16, true, block)) < 1e-4, "same result with block size " + juce::String (block), difference (full, play (p, notes, 16, true, block)));
     check (difference (full, play (p, notes, 16, true, 512, 7)) < 1e-4, "same result in bar 8", difference (full, play (p, notes, 16, true, 512, 7)));
 
+    set (p, "timbreOn", 1);
+    set (p, "sizzle", 40.0f);
+    set (p, "noiseLevel", 40.0f);
+    const auto withTimbre = play (p, notes, 16, true, 512);
+    check (difference (full, withTimbre) > 0.1, "the timbre section changes the sound", difference (full, withTimbre));
+    for (int block : { 32, 441, 2048 })
+        check (difference (withTimbre, play (p, notes, 16, true, block)) < 1e-4, "timbre is the same with block size " + juce::String (block), difference (withTimbre, play (p, notes, 16, true, block)));
+
     // Save and recall into a fresh instance
     juce::MemoryBlock saved;
     p.getStateInformation (saved);
@@ -117,7 +126,7 @@ int main (int argc, char** argv)
     bool same = true;
     for (int i = 0; i < 16; ++i) same = same && q.getStep (i) == p.getStep (i);
     check (same, "steps are recalled", same);
-    check (identical (difference (full, play (q, notes, 16, true, 512))), "a recalled plugin sounds identical", difference (full, play (q, notes, 16, true, 512)));
+    check (identical (difference (withTimbre, play (q, notes, 16, true, 512))), "a recalled plugin sounds identical", difference (withTimbre, play (q, notes, 16, true, 512)));
 
     // State from version 0.1: no steps and none of the new parameters. Loading it must also clear what was there.
     juce::XmlElement old ("Basslayer");
@@ -132,6 +141,7 @@ int main (int argc, char** argv)
     p.setStateInformation (oldState.getData(), (int) oldState.getSize());
     check (p.state.getRawParameterValue ("laneOn")->load() < 0.5f, "version 0.1 set loads with the lane off", 0);
     check (p.state.getRawParameterValue ("duckOn")->load() < 0.5f, "version 0.1 set loads with the duck off", 0);
+    check (p.state.getRawParameterValue ("timbreOn")->load() < 0.5f, "version 0.1 set loads with the timbre off", 0);
     check (p.getStep (2) == basslayer::Step {}, "version 0.1 set loads with a blank lane", 0);
     check (std::abs (p.state.getRawParameterValue ("decay")->load() - 300.0f) < 0.01f, "version 0.1 settings are kept", p.state.getRawParameterValue ("decay")->load());
 

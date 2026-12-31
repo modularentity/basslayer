@@ -2,7 +2,7 @@
 
 namespace
 {
-constexpr int cellW = 100, rowH = 134, titleH = 24, headerH = 44, margin = 14, numColumns = 7;
+constexpr int cellW = 84, rowH = 108, titleH = 22, headerH = 40, margin = 14, numColumns = 10, numRowsOfKnobs = 5;
 constexpr int laneLabelW = 78, laneNumberH = 18, laneRowH = 26, laneH = titleH + laneNumberH + laneRowH * 4 + 14;
 
 const juce::Colour background { 0xff17181b }, panel { 0xff212328 }, cellOff { 0xff2d3037 }, text { 0xffe6e6e6 },
@@ -146,17 +146,22 @@ void StepLane::resized()
 BasslayerEditor::BasslayerEditor (BasslayerProcessor& p) : AudioProcessorEditor (p), owner (p), lane (p)
 {
     addGroup ("Whoop", 0, 0, { "whoopMode", "whoopDir", "whoopDepth", "whoopTime", "whoopCurve", "whoopThr" });
-    addGroup ("Envelope", 0, 1, { "attack", "decay", "sustain", "release" });
-    addGroup ("Slide and ratchet", 4, 1, { "slideTime", "ratGate", "ratFade" });
+    addGroup ("Envelope", 6, 0, { "attack", "decay", "sustain", "release" });
+    addGroup ("Slide and ratchet", 0, 1, { "slideTime", "ratGate", "ratFade" });
+    addGroup ("Kick duck", 3, 1, { "duckOn", "duckDepth", "duckHold", "duckRel", "duckHigh", "duckXover", "noiseDuck" });
     addGroup ("Pitch and level", 0, 2, { "tune", "velLevel", "output" });
-    addGroup ("Kick duck", 3, 2, { "duckOn", "duckDepth", "duckHold", "duckRel" });
+    addGroup ("Timbre", 3, 2, { "timbreOn", "drive", "asym", "fold", "follow", "clean", "tone" });
+    addGroup ("Harmonics", 0, 3, { "h2", "h3", "h4", "h5" });
+    addGroup ("FM", 4, 3, { "fmAmt", "fmRatio", "fmDecay", "fmSus" });
+    addGroup ("Noise", 0, 4, { "noiseType", "noiseMode", "noiseLevel", "noiseDec", "noiseHP", "noiseLP" });
+    addGroup ("Sizzle", 6, 4, { "sizzle", "sizzleFreq", "sizzleDec", "sizzleSweep" });
 
     laneOn.setColour (juce::ToggleButton::tickColourId, accent);
     addAndMakeVisible (laneOn);
     laneOnAttachment = std::make_unique<APVTS::ButtonAttachment> (owner.state, "laneOn", laneOn);
     addAndMakeVisible (lane);
 
-    setSize (margin * 2 + cellW * numColumns, headerH + laneH + 6 + rowH * 3 + margin / 2);
+    setSize (margin * 2 + cellW * numColumns, headerH + laneH + 6 + rowH * numRowsOfKnobs + margin / 2);
     timerCallback();
     startTimerHz (10);
 }
@@ -164,7 +169,7 @@ BasslayerEditor::BasslayerEditor (BasslayerProcessor& p) : AudioProcessorEditor 
 void BasslayerEditor::addGroup (const juce::String& title, int column, int row, std::initializer_list<const char*> ids)
 {
     Group group { title,
-                  { margin + column * cellW, headerH + laneH + 6 + row * rowH, (int) ids.size() * cellW, rowH - 6 },
+                  { margin + column * cellW, headerH + laneH + 6 + row * rowH, (int) ids.size() * cellW, rowH - 5 },
                   {} };
 
     for (auto* id : ids)
@@ -173,9 +178,10 @@ void BasslayerEditor::addGroup (const juce::String& title, int column, int row, 
         auto* param = owner.state.getParameter (id);
 
         c->id = id;
+        c->needsTimbre = param->getVersionHint() == 3 && c->id != "timbreOn"; // everything added with the timbre section
         c->label.setText (param->getName (32), juce::dontSendNotification);
         c->label.setJustificationType (juce::Justification::centred);
-        c->label.setFont (juce::FontOptions (13.0f));
+        c->label.setFont (juce::FontOptions (12.0f));
         c->label.setColour (juce::Label::textColourId, text);
         addAndMakeVisible (c->label);
 
@@ -198,7 +204,7 @@ void BasslayerEditor::addGroup (const juce::String& title, int column, int row, 
         else
         {
             c->slider = std::make_unique<juce::Slider> (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow);
-            c->slider->setTextBoxStyle (juce::Slider::TextBoxBelow, false, 84, 20);
+            c->slider->setTextBoxStyle (juce::Slider::TextBoxBelow, false, 78, 17);
             c->slider->setColour (juce::Slider::rotarySliderFillColourId, accent);
             c->slider->setColour (juce::Slider::thumbColourId, accent);
             c->slider->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
@@ -218,17 +224,37 @@ void BasslayerEditor::addGroup (const juce::String& title, int column, int row, 
 
 void BasslayerEditor::timerCallback()
 {
-    // While the lane is on it decides which notes whoop and which way, so these three do nothing.
-    const auto laneActive = owner.state.getRawParameterValue ("laneOn")->load() > 0.5f;
+    // Dim whatever has no effect at the moment.
+    auto on = [this] (const char* id) { return owner.state.getRawParameterValue (id)->load() > 0.5f; };
+    const auto laneActive = on ("laneOn"), timbreActive = on ("timbreOn"), bed = on ("noiseMode");
 
-    for (auto& c : groups.front().controls)
-        if (c->id == "whoopMode" || c->id == "whoopDir" || c->id == "whoopThr")
+    for (auto& group : groups)
+    {
+        for (auto& c : group.controls)
+        {
+            auto useful = true;
+
+            if (c->id == "whoopMode" || c->id == "whoopDir" || c->id == "whoopThr")
+                useful = ! laneActive; // the lane decides which notes whoop, and which way
+            else if (c->needsTimbre)
+                useful = timbreActive && ! (bed && c->id == "noiseDec");
+
+            if (useful == c->useful)
+                continue;
+
+            c->useful = useful;
+
             for (auto* child : { (juce::Component*) c->slider.get(), (juce::Component*) c->box.get(), (juce::Component*) &c->label })
+            {
                 if (child != nullptr)
                 {
-                    child->setEnabled (! laneActive);
-                    child->setAlpha (laneActive ? 0.35f : 1.0f);
+                    // Timbre controls stay usable, so a sound can be set up before switching it on
+                    child->setEnabled (useful || c->needsTimbre);
+                    child->setAlpha (useful ? 1.0f : 0.4f);
                 }
+            }
+        }
+    }
 }
 
 void BasslayerEditor::paint (juce::Graphics& g)
@@ -268,10 +294,10 @@ void BasslayerEditor::resized()
         for (auto& c : group.controls)
         {
             auto cell = area.removeFromLeft (cellW).withTrimmedBottom (4);
-            c->label.setBounds (cell.removeFromTop (20));
+            c->label.setBounds (cell.removeFromTop (17));
 
             if (c->slider != nullptr)  c->slider->setBounds (cell);
-            if (c->box != nullptr)     c->box->setBounds (cell.withSizeKeepingCentre (cellW - 8, 26));
+            if (c->box != nullptr)     c->box->setBounds (cell.withSizeKeepingCentre (cellW - 6, 24));
             if (c->toggle != nullptr)  c->toggle->setBounds (cell.withSizeKeepingCentre (28, 28));
         }
     }

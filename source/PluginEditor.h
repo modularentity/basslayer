@@ -42,6 +42,7 @@ private:
     struct Control
     {
         juce::String id;
+        bool needsTimbre = false, useful = true;
         juce::Label label;
         std::unique_ptr<juce::Slider> slider;
         std::unique_ptr<juce::ComboBox> box;
