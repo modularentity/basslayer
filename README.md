@@ -2,7 +2,7 @@
 
 A mono bass synth plugin (VST3) for techno, built around a per-note pitch "whoop".
 
-**Status: early development, stage 3.** A sine with whoop, slide, a 16-step lane, ratchets, a beat-synced kick duck and a timbre section.
+**Status: early development, stage 4.** A sine with whoop, slide, a 16-step lane, ratchets, a beat-synced kick duck, a timbre section, a resonant filter and two LFOs.
 Parameters may still change, so bounce to audio anything you want to keep.
 
 ## Install on a Mac (Apple Silicon, macOS 13 or later)
@@ -46,9 +46,26 @@ To update, quit Live first, replace the file, then repeat step 3.
 - These controls stay usable while dimmed, so a sound can be set up before switching it on.
 - Drive, fold, FM and sizzle run at 4x the project's sample rate.
 
+### Filter
+
+- Sits after the drive and needs Timbre On. **Filter Mode** is *Off* by default, which bypasses it completely.
+- *Low* is 24 dB per octave. *Band* and *Notch* are 12. It shapes the bass, not the sizzle or noise.
+- **Tone** still acts as a low-pass before it, so raise Tone to hear the filter open up.
+- **Resonance** peaks at about 7 dB. Its maximum falls when the cutoff goes below 200 Hz, so low notes do not turn woofy, and *Low* gets quieter in the lows as resonance rises.
+- **Key Track** sets the cutoff to **Track Harmonic** times the note's pitch, so the peak rings in key and follows slides and whoops.
+
+### LFOs
+
+- Each has one target: Tone, Cutoff, Resonance, Drive, Fold, Sizzle, Noise, Duck (depth) or Whoop (depth). All but the last two need Timbre On.
+- The knob is the centre of the movement, and a teal arc shows its range. Negative depth flips it.
+- At 100% depth, Tone and Cutoff move 3 octaves each way, Drive and Duck 18 dB, Whoop 12 semitones, and the rest their full range.
+- Movement comes from the song position, so a given bar always sounds the same. *Random* repeats every 4 bars (every 16 at the 4-bar rate). While the host is stopped, the LFOs run on at its tempo.
+- *Saw* falls from its peak. Use negative depth for a rise.
+- Whoop depth is read when a note starts.
+
 ## Next
 
-A filter with resonance, and two tempo-synced LFOs.
+A proper interface and presets.
 
 ## Build it yourself
 

@@ -25,6 +25,8 @@ inline double fastSin (double cycles)
 
 enum class NoiseType { white = 0, pink = 1, blue = 2, crackle = 3, digital = 4 };
 
+enum class FilterMode { off = 0, lowPass = 1, bandPass = 2, notch = 3 };
+
 struct TimbreParams
 {
     bool  on           = false;
@@ -53,6 +55,13 @@ struct TimbreParams
     float noiseHpHz    = 2500.0f;
     float noiseLpHz    = 12000.0f;
 
+    FilterMode filterMode = FilterMode::off;
+    float cutoffHz     = 12000.0f;
+    float resonance    = 0.0f;
+    bool  keyTrack     = false;    // cutoff follows the note, at trackHarmonic times its pitch
+    float trackHarmonic = 6.0f;
+    float cutoffShift  = 0.0f;     // -1 to 1, set by the LFOs
+
     float noiseDuckDb  = 12.0f;
     float duckHighDb   = 4.0f;
     float duckCornerHz = 160.0f;
@@ -64,7 +73,7 @@ class Filter
 public:
     void reset() { ic1 = ic2 = 0.0; }
 
-    void setLowPass (double hz, double sr)  { setCoefs (hz, sr, 1.0); m0 = 0.0; m1 = 0.0; m2 = 1.0; }
+    void setLowPass (double hz, double sr, double q = 0.70710678118654752) { k = 1.0 / q; setCoefs (hz, sr, 1.0); m0 = 0.0; m1 = 0.0; m2 = 1.0; }
     void setHighPass (double hz, double sr) { setCoefs (hz, sr, 1.0); m0 = 1.0; m1 = -k; m2 = -1.0; }
 
     void setLowShelf (double hz, double sr, double gainDb)
@@ -93,7 +102,7 @@ private:
         a3 = g * a2;
     }
 
-    static constexpr double k = 1.4142135623730951; // Butterworth
+    double k = 1.4142135623730951; // Butterworth
     double ic1 = 0.0, ic2 = 0.0, a1 = 1.0, a2 = 0.0, a3 = 0.0, m0 = 1.0, m1 = 0.0, m2 = 0.0;
 };
 
@@ -134,6 +143,119 @@ private:
         { 1.0, -1.193995961120898, 1.0, -1.507568372218792, 0.9413597710136297 } } };
 
     std::array<std::array<double, 2>, 4> state {};
+};
+
+// The feature-line filter. Low-pass is 24 dB per octave, band-pass and notch are 12.
+//
+// Resonance is held in check in two ways, because a strong peak near the fundamental sounds woofy:
+// its maximum falls when the cutoff goes below 200 Hz, and the low-pass gives back half of the peak's gain.
+class ResonantFilter
+{
+public:
+    void reset()
+    {
+        ic1 = ic2 = 0.0;
+        second.reset();
+        fresh = true;
+    }
+
+    // True when the filter is off and has finished fading out, so it can be skipped
+    bool skip (FilterMode mode)
+    {
+        if (mode != FilterMode::off || (dry < 1.0 && ! fresh))
+            return false;
+
+        fresh = false;
+        resting = true;
+        dry = 1.0;
+        low = band = notch = 0.0;
+        return true;
+    }
+
+    // Targets: the cutoff in octaves (log2 of Hz) and resonance from 0 to 1. Everything glides, the mode included.
+    double process (double x, FilterMode mode, double octaves, double resonance, double coef, double sr)
+    {
+        const auto isLow = mode == FilterMode::lowPass;
+        const auto target = [mode] (FilterMode m) { return mode == m ? 1.0 : 0.0; };
+
+        if (fresh)
+        {
+            octavesNow = octaves;
+            resonanceNow = resonance;
+            dry = target (FilterMode::off);
+            low = target (FilterMode::lowPass);
+            band = target (FilterMode::bandPass);
+            notch = target (FilterMode::notch);
+            fresh = false;
+            dirty = true;
+        }
+        else if (resting) // switched on while playing: start clean at the right cutoff and fade in
+        {
+            octavesNow = octaves;
+            resonanceNow = resonance;
+            ic1 = ic2 = 0.0;
+            second.reset();
+            dirty = true;
+        }
+
+        resting = false;
+
+        if (mode != FilterMode::off && (std::abs (octaves - octavesNow) > 1.0e-6 || std::abs (resonance - resonanceNow) > 1.0e-6))
+        {
+            octavesNow += (octaves - octavesNow) * coef;
+            resonanceNow += (resonance - resonanceNow) * coef;
+            dirty = true;
+        }
+
+        if (isLow != wasLow && mode != FilterMode::off)
+        {
+            wasLow = isLow;
+            dirty = true;
+        }
+
+        if (dirty)
+            update (sr);
+
+        const auto step = [coef] (double& v, double goal) { v += (goal - v) * coef; if (std::abs (goal - v) < 1.0e-5) v = goal; };
+        step (dry, target (FilterMode::off));
+        step (low, target (FilterMode::lowPass));
+        step (band, target (FilterMode::bandPass));
+        step (notch, target (FilterMode::notch));
+
+        const auto v3 = x - ic2;
+        const auto v1 = a1 * ic1 + a2 * v3;
+        const auto v2 = ic2 + a2 * ic1 + a3 * v3;
+        ic1 = 2.0 * v1 - ic1;
+        ic2 = 2.0 * v2 - ic2;
+
+        return dry * x + low * lowGain * second.process (v2) + band * bandGain * k * v1 + notch * (x - k * v1);
+    }
+
+private:
+    void update (double sr)
+    {
+        const auto hz = std::exp2 (octavesNow);
+        const auto place = std::clamp (std::log2 (hz / 80.0) / std::log2 (200.0 / 80.0), 0.0, 1.0);
+        const auto most = 2.0 * std::pow (6.0, place);                 // highest Q: 2 at 80 Hz, 12 from 200 Hz up
+        const auto least = wasLow ? 1.3065630 : 0.70710678;            // no resonance: a flat Butterworth
+        const auto q = least * std::pow (most / least, resonanceNow);
+
+        k = 1.0 / q;
+        const auto g = std::tan (pi * std::min (hz, 0.45 * sr) / sr);
+        a1 = 1.0 / (1.0 + g * (g + k));
+        a2 = g * a1;
+        a3 = g * a2;
+        second.setLowPass (hz, sr, 0.54119610);
+        lowGain = std::sqrt (1.3065630 / q);
+        bandGain = std::pow (q / 0.70710678, 0.35);                    // a narrow band passes less, so lift it a little
+        dirty = false;
+    }
+
+    Filter second;
+    double ic1 = 0.0, ic2 = 0.0, a1 = 1.0, a2 = 0.0, a3 = 0.0, k = 1.4142;
+    double octavesNow = 13.0, resonanceNow = 0.0, lowGain = 1.0, bandGain = 1.0;
+    double dry = 1.0, low = 0.0, band = 0.0, notch = 0.0;
+    bool wasLow = true, dirty = true, fresh = true, resting = false;
 };
 
 // Drive, asymmetry, fold and the harmonic mixer as one curve. The values glide, so automation is smooth.

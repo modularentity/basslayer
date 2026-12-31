@@ -79,7 +79,7 @@ int main (int argc, char** argv)
         set (p, "laneOn", 1); set (p, "duckOn", 1);
         p.setStep (3, { 2, false, false, 1 }); p.setStep (6, { 1, true, false, 1 });
         p.setStep (7, { 0, false, true, 1 });  p.setStep (11, { 0, false, false, 3 }); p.setStep (15, { 2, false, true, 4 });
-        if (juce::File (argv[2]).getFileName().contains ("on")) set (p, "timbreOn", 1);
+        if (juce::File (argv[2]).getFileName().contains ("on")) { set (p, "timbreOn", 1); set (p, "filterMode", 1); set (p, "filterCut", 600); set (p, "filterRes", 45); set (p, "lfo1Target", 2); set (p, "lfo1Depth", 40); set (p, "lfo2Target", 9); set (p, "lfo2Shape", 4); set (p, "tone", 6000); }
         play (p, {}, 6.2, true, 512);
         std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
         juce::File file (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
@@ -118,6 +118,19 @@ int main (int argc, char** argv)
     for (int block : { 32, 441, 2048 })
         check (difference (withTimbre, play (p, notes, 16, true, block)) < 1e-4, "timbre is the same with block size " + juce::String (block), difference (withTimbre, play (p, notes, 16, true, block)));
 
+    set (p, "filterMode", 1); set (p, "filterCut", 500.0f); set (p, "filterRes", 60.0f); set (p, "tone", 8000.0f);
+    const auto filtered = play (p, notes, 16, true, 512);
+    check (difference (withTimbre, filtered) > 0.05, "the filter changes the sound", difference (withTimbre, filtered));
+
+    set (p, "noiseLevel", 0.0f); // noise is the one thing that differs from bar to bar
+    set (p, "lfo1Target", 2); set (p, "lfo1Shape", 4); set (p, "lfo2Target", 9); set (p, "lfo2Rate", 7);
+    const auto moving = play (p, notes, 16, true, 512);
+    check (difference (filtered, moving) > 0.05, "the LFOs change the sound", difference (filtered, moving));
+    check (difference (moving, play (p, notes, 16, true, 512, 4)) < 1e-4, "LFO movement is identical 4 bars later", difference (moving, play (p, notes, 16, true, 512, 4)));
+    check (difference (moving, play (p, notes, 16, true, 512, 1)) > 0.01, "random movement varies from bar to bar", difference (moving, play (p, notes, 16, true, 512, 1)));
+    for (int block : { 32, 441, 2048 })
+        check (difference (moving, play (p, notes, 16, true, block)) < 1e-4, "LFOs are the same with block size " + juce::String (block), difference (moving, play (p, notes, 16, true, block)));
+
     // Save and recall into a fresh instance
     juce::MemoryBlock saved;
     p.getStateInformation (saved);
@@ -126,7 +139,7 @@ int main (int argc, char** argv)
     bool same = true;
     for (int i = 0; i < 16; ++i) same = same && q.getStep (i) == p.getStep (i);
     check (same, "steps are recalled", same);
-    check (identical (difference (withTimbre, play (q, notes, 16, true, 512))), "a recalled plugin sounds identical", difference (withTimbre, play (q, notes, 16, true, 512)));
+    check (identical (difference (moving, play (q, notes, 16, true, 512))), "a recalled plugin sounds identical", difference (moving, play (q, notes, 16, true, 512)));
 
     // State from version 0.1: no steps and none of the new parameters. Loading it must also clear what was there.
     juce::XmlElement old ("Basslayer");
@@ -142,6 +155,7 @@ int main (int argc, char** argv)
     check (p.state.getRawParameterValue ("laneOn")->load() < 0.5f, "version 0.1 set loads with the lane off", 0);
     check (p.state.getRawParameterValue ("duckOn")->load() < 0.5f, "version 0.1 set loads with the duck off", 0);
     check (p.state.getRawParameterValue ("timbreOn")->load() < 0.5f, "version 0.1 set loads with the timbre off", 0);
+    check (p.state.getRawParameterValue ("filterMode")->load() < 0.5f && p.state.getRawParameterValue ("lfo1Target")->load() < 0.5f, "version 0.1 set loads with the filter and LFOs off", 0);
     check (p.getStep (2) == basslayer::Step {}, "version 0.1 set loads with a blank lane", 0);
     check (std::abs (p.state.getRawParameterValue ("decay")->load() - 300.0f) < 0.01f, "version 0.1 settings are kept", p.state.getRawParameterValue ("decay")->load());
 

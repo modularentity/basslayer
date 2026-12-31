@@ -27,6 +27,19 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StepLane)
 };
 
+// A knob that also shows how far the LFOs will move it, as an arc around the outside
+class Knob final : public juce::Slider
+{
+public:
+    Knob() : juce::Slider (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow) {}
+
+    void setMovement (double from, double to); // in the knob's own units. Equal values show no arc
+    void paint (juce::Graphics&) override;
+
+private:
+    double moveFrom = 0.0, moveTo = 0.0;
+};
+
 // Plain interface until stage 5: one knob, menu or switch per parameter, plus the lane.
 class BasslayerEditor final : public juce::AudioProcessorEditor, private juce::Timer
 {
@@ -42,9 +55,9 @@ private:
     struct Control
     {
         juce::String id;
-        bool needsTimbre = false, useful = true;
+        bool needsTimbre = false, staysUsable = false, useful = true;
         juce::Label label;
-        std::unique_ptr<juce::Slider> slider;
+        std::unique_ptr<Knob> slider;
         std::unique_ptr<juce::ComboBox> box;
         std::unique_ptr<juce::ToggleButton> toggle;
         std::unique_ptr<APVTS::SliderAttachment> sliderAttachment;
@@ -56,6 +69,7 @@ private:
 
     void addGroup (const juce::String& title, int column, int row, std::initializer_list<const char*> ids);
     void timerCallback() override;
+    void showMovement();
 
     BasslayerProcessor& owner;
     std::vector<Group> groups;

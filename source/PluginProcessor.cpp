@@ -109,6 +109,28 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     add ("duckXover", "Duck Corner", logRange (60.0f, 500.0f), 160.0f, "Hz", 0);
     add ("noiseDuck", "Duck Noise", { 0.0f, 36.0f, 0.1f }, 12.0f, "dB", 1);
 
+    since = 4;
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "filterMode", since }, "Filter Mode",
+                                                              juce::StringArray { "Off", "Low", "Band", "Notch" }, 0));
+    add ("filterCut", "Cutoff", logRange (40.0f, 12000.0f), 12000.0f, "Hz", 0);
+    add ("filterRes", "Resonance", { 0.0f, 100.0f, 0.1f }, 0.0f, "%", 0);
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "filterTrack", since }, "Key Track", false));
+    add ("filterHarm", "Track Harmonic", { 1.0f, 16.0f, 1.0f }, 6.0f, "x", 0);
+
+    // All ten rates and targets are here from the start: adding one later would shift existing automation.
+    for (int i = 1; i <= 2; ++i)
+    {
+        const auto id = "lfo" + juce::String (i), name = "LFO " + juce::String (i) + " ";
+
+        layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { id + "Target", since }, name + "Target",
+            juce::StringArray { "Off", "Tone", "Cutoff", "Resonance", "Drive", "Fold", "Sizzle", "Noise", "Duck", "Whoop" }, 0));
+        layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { id + "Shape", since }, name + "Shape",
+            juce::StringArray { "Sine", "Triangle", "Saw", "Square", "Random" }, 0));
+        layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { id + "Rate", since }, name + "Rate",
+            juce::StringArray { "1/16", "1/8T", "1/8", "3/16", "1/4", "3/8", "1/2", "1 bar", "2 bars", "4 bars" }, 6));
+        add ((id + "Depth").toRawUTF8(), (name + "Depth").toRawUTF8(), { -100.0f, 100.0f, 0.1f }, 50.0f, "%", 0);
+    }
+
     return layout;
 }
 } // namespace
@@ -141,6 +163,16 @@ BasslayerProcessor::BasslayerProcessor()
     noiseLevel = get ("noiseLevel"); noiseType = get ("noiseType");   noiseMode = get ("noiseMode");
     noiseDec = get ("noiseDec");     noiseHP = get ("noiseHP");       noiseLP = get ("noiseLP");
     noiseDuck = get ("noiseDuck");   duckHigh = get ("duckHigh");     duckXover = get ("duckXover");
+
+    filterMode = get ("filterMode"); filterCut = get ("filterCut");   filterRes = get ("filterRes");
+    filterTrack = get ("filterTrack"); filterHarm = get ("filterHarm");
+
+    for (size_t i = 0; i < lfos.size(); ++i)
+    {
+        const auto id = "lfo" + juce::String ((int) i + 1);
+        lfos[i] = { get ((id + "Target").toRawUTF8()), get ((id + "Shape").toRawUTF8()),
+                    get ((id + "Rate").toRawUTF8()), get ((id + "Depth").toRawUTF8()) };
+    }
 }
 
 void BasslayerProcessor::prepareToPlay (double sampleRate, int)
@@ -206,6 +238,16 @@ basslayer::Params BasslayerProcessor::readParams() const
     t.noiseDuckDb = noiseDuck->load();
     t.duckHighDb = duckHigh->load();
     t.duckCornerHz = duckXover->load();
+    t.filterMode = static_cast<basslayer::FilterMode> (juce::roundToInt (filterMode->load()));
+    t.cutoffHz = filterCut->load();
+    t.resonance = filterRes->load() / 100.0f;
+    t.keyTrack = filterTrack->load() > 0.5f;
+    t.trackHarmonic = filterHarm->load();
+
+    for (size_t i = 0; i < lfos.size(); ++i)
+        p.lfos[i] = { static_cast<basslayer::LfoTarget> (juce::roundToInt (lfos[i].target->load())),
+                      static_cast<basslayer::LfoShape> (juce::roundToInt (lfos[i].shape->load())),
+                      juce::roundToInt (lfos[i].rate->load()), lfos[i].depth->load() / 100.0f };
     return p;
 }
 
@@ -241,6 +283,7 @@ basslayer::Transport BasslayerProcessor::readTransport() const
             if (const auto quarters = position->getPpqPosition())
             {
                 t.playing = position->getIsPlaying();
+                t.songQuarters = *quarters;
                 t.quarters = *quarters - position->getPpqPositionOfLastBarStart().orFallback (0.0);
             }
         }
@@ -269,6 +312,7 @@ void BasslayerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     {
         auto t = start;
         t.quarters += sample * quartersPerSample;
+        t.songQuarters += sample * quartersPerSample;
         return t;
     };
 

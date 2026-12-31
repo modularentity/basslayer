@@ -33,6 +33,8 @@ public:
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
 
+    basslayer::Params readParams() const;
+
     // Step lane. The interface writes it and the audio thread reads it, one packed byte per step.
     basslayer::Step getStep (int index) const;
     void setStep (int index, const basslayer::Step&);
@@ -41,7 +43,6 @@ public:
     juce::AudioProcessorValueTreeState state;
 
 private:
-    basslayer::Params readParams() const;
     basslayer::Lane readLane() const;
     basslayer::Transport readTransport() const;
 
@@ -54,7 +55,11 @@ private:
                        *timbreOn, *drive, *asym, *fold, *follow, *clean, *tone, *h2, *h3, *h4, *h5,
                        *fmAmt, *fmRatio, *fmDecay, *fmSus, *sizzle, *sizzleFreq, *sizzleDec, *sizzleSweep,
                        *noiseLevel, *noiseType, *noiseMode, *noiseDec, *noiseHP, *noiseLP,
-                       *noiseDuck, *duckHigh, *duckXover;
+                       *noiseDuck, *duckHigh, *duckXover,
+                       *filterMode, *filterCut, *filterRes, *filterTrack, *filterHarm;
+
+    struct LfoValues { std::atomic<float> *target, *shape, *rate, *depth; };
+    std::array<LfoValues, 2> lfos {};
 
     std::array<std::atomic<juce::uint8>, basslayer::numSteps> steps {};
     std::atomic<int> playingStep { -1 };

@@ -2,11 +2,11 @@
 
 namespace
 {
-constexpr int cellW = 84, rowH = 108, titleH = 22, headerH = 40, margin = 14, numColumns = 10, numRowsOfKnobs = 5;
+constexpr int cellW = 84, rowH = 108, titleH = 22, headerH = 40, margin = 14, numColumns = 13, numRowsOfKnobs = 5;
 constexpr int laneLabelW = 78, laneNumberH = 18, laneRowH = 26, laneH = titleH + laneNumberH + laneRowH * 4 + 14;
 
 const juce::Colour background { 0xff17181b }, panel { 0xff212328 }, cellOff { 0xff2d3037 }, text { 0xffe6e6e6 },
-                   accent { 0xffff8a3d }, whoopColour { 0xffd36bff }, slideColour { 0xffffd25a }, repeatColour { 0xffff7aa8 };
+                   accent { 0xffff8a3d }, movement { 0xff3fd7c0 }, whoopColour { 0xffd36bff }, slideColour { 0xffffd25a }, repeatColour { 0xffff7aa8 };
 
 const char* const rowNames[] = { "Whoop", "Direction", "Slide", "Repeat" };
 }
@@ -143,18 +143,55 @@ void StepLane::resized()
 }
 
 //==============================================================================
+void Knob::setMovement (double from, double to)
+{
+    if (std::abs (from - moveFrom) > 1.0e-6 || std::abs (to - moveTo) > 1.0e-6)
+    {
+        moveFrom = from;
+        moveTo = to;
+        repaint();
+    }
+}
+
+void Knob::paint (juce::Graphics& g)
+{
+    juce::Slider::paint (g);
+
+    if (moveTo - moveFrom < 1.0e-6)
+        return;
+
+    const auto layout = getLookAndFeel().getSliderLayout (*this);
+    const auto area = layout.sliderBounds.toFloat();
+    const auto radius = juce::jmin (area.getWidth(), area.getHeight()) / 2.0f - 1.5f;
+    const auto angles = getRotaryParameters();
+    auto angle = [&] (double value)
+    {
+        const auto p = (float) valueToProportionOfLength (juce::jlimit (getMinimum(), getMaximum(), value));
+        return angles.startAngleRadians + p * (angles.endAngleRadians - angles.startAngleRadians);
+    };
+
+    juce::Path arc;
+    arc.addCentredArc (area.getCentreX(), area.getCentreY(), radius, radius, 0.0f, angle (moveFrom), angle (moveTo), true);
+    g.setColour (movement);
+    g.strokePath (arc, juce::PathStrokeType (2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+}
+
+//==============================================================================
 BasslayerEditor::BasslayerEditor (BasslayerProcessor& p) : AudioProcessorEditor (p), owner (p), lane (p)
 {
     addGroup ("Whoop", 0, 0, { "whoopMode", "whoopDir", "whoopDepth", "whoopTime", "whoopCurve", "whoopThr" });
     addGroup ("Envelope", 6, 0, { "attack", "decay", "sustain", "release" });
-    addGroup ("Slide and ratchet", 0, 1, { "slideTime", "ratGate", "ratFade" });
-    addGroup ("Kick duck", 3, 1, { "duckOn", "duckDepth", "duckHold", "duckRel", "duckHigh", "duckXover", "noiseDuck" });
-    addGroup ("Pitch and level", 0, 2, { "tune", "velLevel", "output" });
-    addGroup ("Timbre", 3, 2, { "timbreOn", "drive", "asym", "fold", "follow", "clean", "tone" });
+    addGroup ("Slide and ratchet", 10, 0, { "slideTime", "ratGate", "ratFade" });
+    addGroup ("Timbre", 0, 1, { "timbreOn", "drive", "asym", "fold", "follow", "clean", "tone" });
+    addGroup ("Noise", 7, 1, { "noiseType", "noiseMode", "noiseLevel", "noiseDec", "noiseHP", "noiseLP" });
+    addGroup ("Filter", 0, 2, { "filterMode", "filterCut", "filterRes", "filterTrack", "filterHarm" });
+    addGroup ("LFO 1", 5, 2, { "lfo1Target", "lfo1Shape", "lfo1Rate", "lfo1Depth" });
+    addGroup ("LFO 2", 9, 2, { "lfo2Target", "lfo2Shape", "lfo2Rate", "lfo2Depth" });
     addGroup ("Harmonics", 0, 3, { "h2", "h3", "h4", "h5" });
     addGroup ("FM", 4, 3, { "fmAmt", "fmRatio", "fmDecay", "fmSus" });
-    addGroup ("Noise", 0, 4, { "noiseType", "noiseMode", "noiseLevel", "noiseDec", "noiseHP", "noiseLP" });
-    addGroup ("Sizzle", 6, 4, { "sizzle", "sizzleFreq", "sizzleDec", "sizzleSweep" });
+    addGroup ("Sizzle", 8, 3, { "sizzle", "sizzleFreq", "sizzleDec", "sizzleSweep" });
+    addGroup ("Kick duck", 0, 4, { "duckOn", "duckDepth", "duckHold", "duckRel", "duckHigh", "duckXover", "noiseDuck" });
+    addGroup ("Pitch and level", 7, 4, { "tune", "velLevel", "output" });
 
     laneOn.setColour (juce::ToggleButton::tickColourId, accent);
     addAndMakeVisible (laneOn);
@@ -178,7 +215,8 @@ void BasslayerEditor::addGroup (const juce::String& title, int column, int row, 
         auto* param = owner.state.getParameter (id);
 
         c->id = id;
-        c->needsTimbre = param->getVersionHint() == 3 && c->id != "timbreOn"; // everything added with the timbre section
+        c->needsTimbre = (param->getVersionHint() == 3 && c->id != "timbreOn") || c->id.startsWith ("filter");
+        c->staysUsable = c->needsTimbre || c->id.startsWith ("lfo"); // so a sound can be set up before switching it on
         c->label.setText (param->getName (32), juce::dontSendNotification);
         c->label.setJustificationType (juce::Justification::centred);
         c->label.setFont (juce::FontOptions (12.0f));
@@ -203,7 +241,7 @@ void BasslayerEditor::addGroup (const juce::String& title, int column, int row, 
         }
         else
         {
-            c->slider = std::make_unique<juce::Slider> (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow);
+            c->slider = std::make_unique<Knob>();
             c->slider->setTextBoxStyle (juce::Slider::TextBoxBelow, false, 78, 17);
             c->slider->setColour (juce::Slider::rotarySliderFillColourId, accent);
             c->slider->setColour (juce::Slider::thumbColourId, accent);
@@ -239,6 +277,12 @@ void BasslayerEditor::timerCallback()
             else if (c->needsTimbre)
                 useful = timbreActive && ! (bed && c->id == "noiseDec");
 
+            if (c->id.startsWith ("filter") && c->id != "filterMode")
+                useful = timbreActive && on ("filterMode")
+                         && ! (c->id == "filterCut" && on ("filterTrack")) && ! (c->id == "filterHarm" && ! on ("filterTrack"));
+            else if (c->id.startsWith ("lfo") && ! c->id.endsWith ("Target"))
+                useful = on ((c->id.substring (0, 4) + "Target").toRawUTF8());
+
             if (useful == c->useful)
                 continue;
 
@@ -248,11 +292,50 @@ void BasslayerEditor::timerCallback()
             {
                 if (child != nullptr)
                 {
-                    // Timbre controls stay usable, so a sound can be set up before switching it on
-                    child->setEnabled (useful || c->needsTimbre);
+                    child->setEnabled (useful || c->staysUsable);
                     child->setAlpha (useful ? 1.0f : 0.4f);
                 }
             }
+        }
+    }
+
+    showMovement();
+}
+
+void BasslayerEditor::showMovement()
+{
+    using Target = basslayer::LfoTarget;
+    const auto p = owner.readParams();
+
+    for (auto& group : groups)
+    {
+        for (auto& c : group.controls)
+        {
+            if (c->slider == nullptr)
+                continue;
+
+            const auto target = c->id == "tone" ? Target::tone : c->id == "drive" ? Target::drive : c->id == "fold" ? Target::fold
+                              : c->id == "filterCut" || c->id == "filterHarm" ? Target::cutoff : c->id == "filterRes" ? Target::resonance
+                              : c->id == "sizzle" ? Target::sizzle : c->id == "noiseLevel" ? Target::noise
+                              : c->id == "duckDepth" ? Target::duck : c->id == "whoopDepth" ? Target::whoop : Target::off;
+            double reach = 0.0;
+
+            for (auto& lfo : p.lfos)
+                if (c->useful && target != Target::off && lfo.target == target)
+                    reach += std::abs (lfo.depth);
+
+            const auto value = c->slider->getValue();
+            auto end = [&] (double amount)
+            {
+                if (c->id == "filterHarm")
+                    return value * std::exp2 (3.0 * amount);
+
+                // The engine holds these four as 0 to 1, the knobs show 0 to 100%
+                const bool percent = target == Target::resonance || target == Target::fold || target == Target::sizzle || target == Target::noise;
+                return percent ? 100.0 * basslayer::modulated (target, value / 100.0, amount) : basslayer::modulated (target, value, amount);
+            };
+
+            c->slider->setMovement (reach > 0.0 ? end (-reach) : 0.0, reach > 0.0 ? end (reach) : 0.0);
         }
     }
 }

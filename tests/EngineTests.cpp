@@ -55,6 +55,77 @@ static double peak (const std::vector<float>& x, size_t a, size_t b)
     return m;
 }
 
+// Gain of the filter for a steady sine, in dB
+static double filterDb (FilterMode mode, double cutoff, double resonance, double hz, double sr)
+{
+    ResonantFilter f;
+    double top = 0;
+    const auto n = (size_t) (0.6 * sr);
+    for (size_t i = 0; i < n; ++i)
+    {
+        const auto y = f.process (std::sin (6.283185307179586 * hz * (double) i / sr), mode, std::log2 (cutoff), resonance, 0.01, sr);
+        if (i > n / 2) top = std::max (top, std::abs (y));
+    }
+    return 20 * std::log10 (top + 1e-12);
+}
+
+static void filterTests (double sr)
+{
+    std::printf ("-- filter, %.0f Hz\n", sr);
+    const auto low = FilterMode::lowPass, band = FilterMode::bandPass, notch = FilterMode::notch;
+
+    near ("low-pass, well below the cutoff, dB", filterDb (low, 1000, 0, 50, sr), 0.0, 0.05);
+    near ("low-pass at the cutoff, dB", filterDb (low, 1000, 0, 1000, sr), -3.0, 0.1);
+    near ("low-pass an octave above, dB", filterDb (low, 1000, 0, 2000, sr), -24.1, 1.5);
+    near ("full resonance peak, dB", filterDb (low, 440, 1, 440, sr), 6.6, 0.3);
+    check (filterDb (low, 80, 1, 80, sr) < 0, "no boost when the cutoff sits on a low note, dB", filterDb (low, 80, 1, 80, sr), -1);
+    double worst = -99;
+    for (double c = 40; c < 12000; c *= 1.1) worst = std::max (worst, filterDb (low, c, 1, c, sr));
+    check (worst < 7, "the peak is capped at every cutoff, dB", worst, 6.6);
+
+    near ("band-pass at the cutoff, dB", filterDb (band, 1000, 0, 1000, sr), 0.0, 0.1);
+    check (filterDb (band, 1000, 0, 60, sr) < -20, "band-pass removes the low end, dB", filterDb (band, 1000, 0, 60, sr), -25);
+    check (filterDb (notch, 1000, 0.5, 1000, sr) < -50, "notch removes the cutoff, dB", filterDb (notch, 1000, 0.5, 1000, sr), -90);
+    near ("notch leaves the low end, dB", filterDb (notch, 1000, 0, 60, sr), 0.0, 0.1);
+}
+
+static void lfoTests()
+{
+    std::printf ("-- LFOs\n");
+    auto value = [] (LfoShape shape, double q, int rate = 4, int seed = 0) { return lfoValue ({ LfoTarget::tone, shape, rate, 1.0f }, q, seed); };
+
+    near ("sine at a quarter cycle", value (LfoShape::sine, 0.25), 1, 1e-9);
+    near ("triangle at a quarter cycle", value (LfoShape::triangle, 0.25), 1, 1e-9);
+    near ("triangle at three quarters", value (LfoShape::triangle, 0.75), -1, 1e-9);
+    near ("saw starts high", value (LfoShape::saw, 5.0), 1, 1e-9);
+    near ("square, second half", value (LfoShape::square, 0.6), -1, 1e-9);
+    near ("one bar rate, halfway up", value (LfoShape::saw, 2.0, 7), 0, 1e-9);
+    near ("before the song start", value (LfoShape::saw, -0.25), -0.5, 1e-9);
+
+    double most = 0, jump = 0, spread = 0;
+    for (int rate = 0; rate < 10; ++rate)
+        for (double q = 0.001; q < 64; q += 0.001)
+        {
+            const auto v = value (LfoShape::random, q, rate);
+            most = std::max (most, std::abs (v));
+            jump = std::max (jump, std::abs (v - value (LfoShape::random, q - 0.001, rate)));
+            spread = std::max (spread, std::abs (v - value (LfoShape::random, q, rate, 1)));
+        }
+    check (most <= 1 && most > 0.8, "random stays in range", most, 1);
+    check (jump < 0.02, "random is smooth", jump, 0.012);
+    check (spread > 0.5, "the two LFOs get different random movement", spread, 1);
+    near ("random repeats after 4 bars", value (LfoShape::random, 3.3, 2), value (LfoShape::random, 19.3, 2), 1e-9);
+
+    Params p;
+    p.timbre.toneHz = 1000;
+    p.lfos[0] = { LfoTarget::tone, LfoShape::sine, 4, 0.5f };
+    near ("tone, half depth, at the top, Hz", withLfos (p, 0.25, 136).timbre.toneHz, 1000 * std::exp2 (1.5), 0.1);
+    near ("tone, half depth, at the bottom, Hz", withLfos (p, 0.75, 136).timbre.toneHz, 1000 / std::exp2 (1.5), 0.1);
+    p.lfos[1] = { LfoTarget::whoop, LfoShape::square, 4, -1.0f };
+    near ("negative depth flips the movement, st", withLfos (p, 0.1, 136).whoopDepth, 0, 1e-6);
+    near ("both LFOs work together, st", withLfos (p, 0.6, 136).whoopDepth, 24, 1e-6);
+}
+
 // Plays notes placed in steps (0 = bar start) at 136 BPM with the transport running
 static std::vector<float> playSteps (const Params& p, const Lane& lane, const std::vector<Ev>& evs, double steps, double sr, double startStep = 0.0)
 {
@@ -66,7 +137,7 @@ static std::vector<float> playSteps (const Params& p, const Lane& lane, const st
 
     for (size_t i = 0; i < out.size(); ++i)
     {
-        const Transport t { true, (startStep + (double) i / perStep) / 4.0, 136.0 };
+        const Transport t { true, (startStep + (double) i / perStep) / 4.0, 136.0, (startStep + (double) i / perStep) / 4.0 };
         while (k < evs.size() && (double) i >= evs[k].t * perStep)
         {
             if (evs[k].vel > 0) e.noteOn (p, lane, t, evs[k].note, evs[k].vel); else e.noteOff (p, lane, t, evs[k].note);
@@ -319,6 +390,89 @@ static void timbreTests (double sr)
     near ("and falls silent", peak (extreme, (size_t) (2.5 * sr), extreme.size()), 0.0, 1e-4);
 }
 
+static void movingFilterTests (double sr)
+{
+    std::printf ("-- filter and LFOs in use, %.0f Hz\n", sr);
+    const double st = 15.0 / 136.0;
+    Params p;
+    p.whoopMode = WhoopMode::off;
+    p.sustain = 1.0f;
+    p.velToLevelDb = 0;
+    auto& t = p.timbre;
+    t.on = true; t.toneHz = 12000; t.driveDb = 24;
+    const std::vector<Ev> longNote { { 0, 33, 127 } };
+
+    // Key tracking: with resonance up, the tracked harmonic stands out, whatever the note
+    t.filterMode = FilterMode::bandPass; t.resonance = 1.0f; t.keyTrack = true; t.trackHarmonic = 5;
+    for (int note : { 33, 40 })
+    {
+        const auto x = render (p, { { 0, note, 127 } }, 1.0, sr);
+        const auto hz = noteToHz (note, 0);
+        const auto fifth = harmonicDb (x, hz * 5, sr, 0.4, 0.5);
+        const auto others = std::max (harmonicDb (x, hz * 3, sr, 0.4, 0.5), harmonicDb (x, hz * 7, sr, 0.4, 0.5));
+        check (fifth > others + 6, "key track rings the 5th harmonic of note " + std::to_string (note) + ", dB", fifth, others);
+    }
+    t.keyTrack = false;
+
+    // The hardest LFO case for clicks: a full-depth square wave on every target while a clean sine plays
+    t.driveDb = 0; t.asymmetry = 0; t.clean = 0; t.noise = 0; t.resonance = 0.6f; t.cutoffHz = 400;
+    for (auto mode : { FilterMode::lowPass, FilterMode::bandPass, FilterMode::notch })
+        for (auto target : { LfoTarget::tone, LfoTarget::cutoff, LfoTarget::resonance, LfoTarget::drive, LfoTarget::fold })
+        {
+            t.filterMode = mode;
+            t.toneHz = 1500;
+            t.resonance = target == LfoTarget::cutoff ? 0.0f : 0.6f; // a resonant filter rings when swept fast, and should
+            p.lfos[0] = { target, LfoShape::square, 2, 1.0f };
+            const auto x = playSteps (p, Lane {}, longNote, 16, sr);
+            bool finite = true;
+            for (auto v : x) finite = finite && std::isfinite (v);
+
+            // Compare the energy above 1 kHz with the steady sound at each end of the movement, and with -50 dB
+            double steady = -50;
+            for (double end : { -1.0, 1.0 })
+            {
+                auto q = p;
+                q.lfos[0].target = LfoTarget::off;
+                auto push = [&] (float& v) { v = (float) modulated (target, v, end); };
+                if (target == LfoTarget::tone)      push (q.timbre.toneHz);
+                if (target == LfoTarget::cutoff)    push (q.timbre.cutoffHz);
+                if (target == LfoTarget::resonance) push (q.timbre.resonance);
+                if (target == LfoTarget::drive)     push (q.timbre.driveDb);
+                if (target == LfoTarget::fold)      push (q.timbre.fold);
+                const auto y = playSteps (q, Lane {}, longNote, 16, sr);
+                steady = std::max (steady, clickiness ({ y.begin(), y.end() }, 0.1, 1.7, sr));
+            }
+            const auto jump = clickiness ({ x.begin(), x.end() }, 0.1, 1.7, sr), limit = steady + 3;
+            if (! finite || peak (x, 0, 1u << 30) > 3 || jump > limit)
+                check (false, "square LFO, mode " + std::to_string ((int) mode) + ", target " + std::to_string ((int) target), jump, limit);
+        }
+    std::printf ("      square LFO tried on 5 targets in 3 filter modes; any click would be listed above\n");
+
+    // Turning the filter on and off during a note fades
+    p.lfos[0].target = LfoTarget::off;
+    t.toneHz = 12000; t.filterMode = FilterMode::off;
+    BassEngine e;
+    e.prepare (sr);
+    std::vector<float> x;
+    const Transport stopped;
+    e.noteOn (p, Lane {}, stopped, 33, 127);
+    for (int i = 0; i < (int) sr; ++i)
+    {
+        t.filterMode = (i / (int) (sr / 20)) % 2 ? FilterMode::bandPass : FilterMode::off;
+        x.push_back (e.next (p, stopped));
+    }
+    check (biggestStep (x) < 250 / sr * 6, "largest step when switching the filter", biggestStep (x), 250 / sr * 6);
+
+    // Tremolo-style duck: the LFO changes the duck depth
+    Params d;
+    d.whoopMode = WhoopMode::off; d.sustain = 1.0f; d.velToLevelDb = 0; d.duckOn = true; d.duckDepthDb = 12;
+    d.lfos[0] = { LfoTarget::duck, LfoShape::square, 6, 0.5f }; // half-bar cycle: beat 1 deeper, beat 2 shallower
+    const auto y = playSteps (d, Lane {}, { { 0, 69, 127 } }, 16, sr);
+    auto dip = [&] (double step) { return 20 * std::log10 (peak (y, (size_t) (step * st * sr) + (size_t) (0.022 * sr), (size_t) (step * st * sr) + (size_t) (0.029 * sr))); };
+    near ("duck with the LFO up, dB", dip (8), -21, 0.5);
+    near ("duck with the LFO down, dB", dip (4), -3, 0.5);
+}
+
 int main()
 {
     for (double sr : { 44100.0, 48000.0, 96000.0 })
@@ -386,7 +540,11 @@ int main()
         laneTests (sr);
         overlapTest (sr);
         timbreTests (sr);
+        filterTests (sr);
+        movingFilterTests (sr);
     }
+
+    lfoTests();
 
     // Velocity trigger
     Params p;

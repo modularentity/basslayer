@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 
+#include "Lfo.h"
 #include "Timbre.h"
 
 namespace basslayer
@@ -40,7 +41,41 @@ struct Params
     float duckRecoveryMs = 170.0f;
 
     TimbreParams timbre;
+    std::array<LfoParams, 2> lfos {};
 };
+
+// The settings as they stand at one moment, with both LFOs applied. The knob value is the centre of each movement.
+inline Params withLfos (const Params& p, double songQuarters, double bpm)
+{
+    auto m = p;
+
+    for (size_t i = 0; i < p.lfos.size(); ++i)
+    {
+        const auto& lfo = p.lfos[i];
+
+        if (lfo.target == LfoTarget::off)
+            continue;
+
+        const auto amount = lfo.depth * lfoValue (lfo, songQuarters, (int) i, 0.010 * bpm / 60.0);
+        const auto push = [&] (float& value) { value = (float) modulated (lfo.target, value, amount); };
+
+        switch (lfo.target)
+        {
+            case LfoTarget::tone:      push (m.timbre.toneHz); break;
+            case LfoTarget::cutoff:    m.timbre.cutoffShift += (float) amount; break; // applied after key tracking
+            case LfoTarget::resonance: push (m.timbre.resonance); break;
+            case LfoTarget::drive:     push (m.timbre.driveDb); break;
+            case LfoTarget::fold:      push (m.timbre.fold); break;
+            case LfoTarget::sizzle:    push (m.timbre.sizzle); break;
+            case LfoTarget::noise:     push (m.timbre.noise); break;
+            case LfoTarget::duck:      push (m.duckDepthDb); break;
+            case LfoTarget::whoop:     push (m.whoopDepth); break;
+            case LfoTarget::off:       break;
+        }
+    }
+
+    return m;
+}
 
 // One step of the 16-step lane. The host's notes supply pitch, velocity, length and timing.
 struct Step
@@ -62,6 +97,7 @@ struct Transport
     bool   playing  = false;
     double quarters = 0.0;
     double bpm      = 120.0;
+    double songQuarters = 0.0;  // counts from the start of the song
 };
 
 inline double noteToHz (int note, float cents)
@@ -362,6 +398,7 @@ public:
     void reset()
     {
         for (auto* f : { &subCut1, &subCut2, &tone1, &tone2, &shelf, &sizzle1, &sizzle2, &noiseHigh, &noiseLow }) f->reset();
+        filter.reset();
         bodyDown.reset();
         sizzleDown.reset();
         noise.reset (sr);
@@ -380,8 +417,10 @@ public:
     }
 
     // Called every few samples. Everything set here glides, so automation does not step.
-    void update (const TimbreParams& p, bool playing)
+    void update (const TimbreParams& p, bool playing, double noteHz)
     {
+        const auto cutoff = p.keyTrack ? p.trackHarmonic * noteHz : (double) p.cutoffHz;
+        cutoffOctaves = std::log2 (modulated (LfoTarget::cutoff, cutoff, p.cutoffShift));
         shaper.setTarget (p);
         toneTarget = std::log2 (p.toneHz);
         cornerTarget = std::log2 (p.duckCornerHz);
@@ -402,6 +441,7 @@ public:
         }
     }
 
+    bool isReady() const               { return ! fresh; }
     const Shaper& getShaper() const    { return shaper; }
     const LiveTimbre& getLive() const  { return live; }
     bool isBedSounding() const         { return bed > 1.0e-6 || bedTarget > 0.0; }
@@ -416,11 +456,20 @@ public:
         live.noiseGain += (liveTarget.noiseGain - live.noiseGain) * glideCoef;
         bed += (bedTarget - bed) * fadeCoef;
 
-        const bool moved = glideTo (toneNow, toneTarget) | glideTo (cornerNow, cornerTarget) | glideTo (sizzleNow, sizzleTarget)
-                         | glideTo (noiseHighNow, noiseHighTarget) | glideTo (noiseLowNow, noiseLowTarget);
+        // Only the filters that move are worked out again
+        const bool cornerMoved = glideTo (cornerNow, cornerTarget);
 
-        if (moved)
-            setFilters();
+        if (glideTo (toneNow, toneTarget))
+            setToneFilter();
+
+        if (glideTo (sizzleNow, sizzleTarget))
+            setSizzleFilter (sizzleNow);
+
+        if (glideTo (noiseHighNow, noiseHighTarget))
+            noiseHigh.setHighPass (std::exp2 (noiseHighNow), sr);
+
+        if (glideTo (noiseLowNow, noiseLowTarget))
+            noiseLow.setLowPass (std::exp2 (noiseLowNow), sr);
 
         if (sweepAge >= 0.0)
         {
@@ -434,13 +483,17 @@ public:
         const auto before = duck;
         duck += std::clamp (duckTarget - duck, -maxMove, maxMove);
 
-        if (moved || std::abs (duck - before) > 0.0 || std::abs (duck) > 0.0)
+        if (cornerMoved || std::abs (duck - before) > 0.0 || std::abs (duck) > 0.0)
             shelf.setLowShelf (std::exp2 (cornerNow), sr, -(p.duckDepthDb - t.duckHighDb) * duck);
 
         const auto highGain = 1.0 - (1.0 - std::pow (10.0, -t.duckHighDb / 20.0)) * duck;
         const auto noiseGain = 1.0 - (1.0 - std::pow (10.0, -t.noiseDuckDb / 20.0)) * duck;
 
-        const auto body = tone2.process (tone1.process (subCut2.process (subCut1.process (bodyDown.process (in.body)))));
+        auto body = tone2.process (tone1.process (subCut2.process (subCut1.process (bodyDown.process (in.body)))));
+
+        if (! filter.skip (t.filterMode))
+            body = filter.process (body, t.filterMode, cutoffOctaves, t.resonance, glideCoef, sr);
+
         const auto sizzle = sizzle2.process (sizzle1.process (sizzleDown.process (in.sizzle)));
         const auto hiss = in.noise * live.noiseGain + bed;
         const auto noiseIn = hiss > 1.0e-7 ? noise.next (t.noiseType) * hiss : 0.0;
@@ -460,12 +513,17 @@ private:
 
     void setFilters()
     {
-        tone1.setLowPass (std::exp2 (toneNow), sr);
-        tone2.setLowPass (std::exp2 (toneNow), sr);
+        setToneFilter();
         shelf.setLowShelf (std::exp2 (cornerNow), sr, 0.0);
         noiseHigh.setHighPass (std::exp2 (noiseHighNow), sr);
         noiseLow.setLowPass (std::exp2 (noiseLowNow), sr);
         setSizzleFilter (sizzleNow);
+    }
+
+    void setToneFilter()
+    {
+        tone1.setLowPass (std::exp2 (toneNow), sr);
+        tone2.setLowPass (std::exp2 (toneNow), sr);
     }
 
     void setSizzleFilter (double octaves)
@@ -481,6 +539,8 @@ private:
     LiveTimbre live, liveTarget;
     Noise noise;
     Decimator bodyDown, sizzleDown;
+    ResonantFilter filter;
+    double cutoffOctaves = 13.5;
     Filter subCut1, subCut2, tone1, tone2, shelf, sizzle1, sizzle2, noiseHigh, noiseLow;
 
     double sr = 48000.0, glideCoef = 1.0, fadeCoef = 1.0;
@@ -499,13 +559,14 @@ public:
     {
         sr = sampleRate;
         timbre.prepare (sampleRate);
+        depthCoef = 1.0 - std::exp (-1.0 / (0.005 * sr));
         reset();
     }
 
     void reset()
     {
         timbre.reset();
-        mix = 0.0;
+        mix = freeQuarters = 0.0;
         untilUpdate = 0;
         started = false;
 
@@ -526,8 +587,9 @@ public:
         return (int) (((n % numSteps) + numSteps) % numSteps);
     }
 
-    void noteOn (const Params& p, const Lane& lane, const Transport& t, int note, int velocity)
+    void noteOn (const Params& settings, const Lane& lane, const Transport& t, int note, int velocity)
     {
+        const auto p = withLfos (settings, songPosition (t), t.bpm);
         const bool useLane = p.laneOn && t.playing;
         const auto step = useLane ? lane[(size_t) nearestStep (t)] : Step {};
         const auto whoop = useLane ? step.whoop * 0.5 : whoopAmount (p, velocity);
@@ -594,9 +656,29 @@ public:
         current().release();
     }
 
-    float next (const Params& p, const Transport& t)
+    float next (const Params& settings, const Transport& t)
     {
         runTimers();
+
+        // While the host is stopped the LFOs run on at its tempo, so they can be heard when playing by hand.
+        freeQuarters = t.playing ? t.songQuarters : freeQuarters + t.bpm / (60.0 * sr);
+
+        const bool refresh = --untilUpdate < 0;
+
+        if (refresh)
+        {
+            now = withLfos (settings, freeQuarters, t.bpm);
+            depthTarget = now.duckDepthDb;
+            untilUpdate = 15;
+        }
+
+        if (! started)
+            depthNow = depthTarget;
+
+        depthNow += (depthTarget - depthNow) * depthCoef;
+        now.duckDepthDb = (float) depthNow;
+
+        const auto& p = now;
 
         // Switching the timbre section crossfades over 10 ms. While it is fully off it costs nothing.
         const auto mixTarget = p.timbre.on ? 1.0 : 0.0;
@@ -607,20 +689,16 @@ public:
             mix = mixTarget;
         }
 
-        if (mix <= 0.0 && mixTarget > 0.0)
-        {
+        const bool starting = mix <= 0.0 && mixTarget > 0.0;
+
+        if (starting)
             timbre.reset();
-            untilUpdate = 0;
-        }
 
         mix += std::clamp (mixTarget - mix, -1.0 / (0.010 * sr), 1.0 / (0.010 * sr));
         const bool useTimbre = mix > 0.0;
 
-        if (useTimbre && --untilUpdate < 0)
-        {
-            timbre.update (p.timbre, t.playing);
-            untilUpdate = 15;
-        }
+        if (useTimbre && (refresh || starting || ! timbre.isReady()))
+            timbre.update (p.timbre, t.playing, previousHz() > 0.0 ? previousHz() : 55.0);
 
         VoiceSum sum;
 
@@ -639,6 +717,8 @@ public:
 
 private:
     static constexpr double tieWindow = 0.25; // in steps
+
+    double songPosition (const Transport& t) const { return t.playing ? t.songQuarters : freeQuarters; }
 
     Voice& current()                             { return voices[(size_t) currentIndex]; }
     double stepSamples (const Transport& t) const { return 15.0 / t.bpm * sr; }
@@ -678,7 +758,8 @@ private:
 
     std::array<Voice, 16> voices; // enough for long sizzle and noise tails under fast ratchets
     TimbreSection timbre;
-    double mix = 0.0;
+    Params now;                  // the settings with the LFOs applied, refreshed every 16 samples
+    double mix = 0.0, freeQuarters = 0.0, depthNow = 0.0, depthTarget = 0.0, depthCoef = 1.0;
     int untilUpdate = 0;
     bool started = false;
     int currentIndex = 0;
