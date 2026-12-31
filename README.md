@@ -1,12 +1,35 @@
 # Basslayer
 
-A kick-aware mono bass synth plugin (VST3) for techno.
+A mono bass synth plugin (VST3) for techno, built around a per-note pitch "whoop".
 
-**Status:** early development. There is no plugin to download yet.
+**Status: early development, stage 1.** One sine, the whoop, an envelope and an output level.
+Parameters may still change, so bounce to audio anything you want to keep.
 
-## Planned
+## Install on a Mac (Apple Silicon, macOS 13 or later)
 
-- Sine-based mono bass with a per-note "whoop" (a pitch drop or rise)
-- Ducking that follows the host's beat grid, so no sidechain routing is needed
-- Step lane for whoop, direction, ratchet and slide
-- Builds for macOS (Apple Silicon only), Windows and Linux through GitHub Actions
+1. Open the **Actions** tab, click the newest run with a green tick, and download `Basslayer-macOS-AppleSilicon.zip`. You must be signed in to GitHub.
+2. Unzip it and move `Basslayer.vst3` to `~/Library/Audio/Plug-Ins/VST3`.
+3. The plugin is not notarised by Apple, so clear the download flag once per version, in Terminal:
+
+       xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/Basslayer.vst3
+
+4. In Live, open **Settings > Plug-Ins**, turn on the VST3 system folders and rescan.
+
+## Notes
+
+- Mono, last note wins. Notes restart the sine at phase 0.
+- MIDI note 33 is 55 Hz, which Live shows as **A0**.
+- Sound settings are read when a note starts. Output level changes at once.
+- Whoop On: *Every note*, or *Velocity*, which starts at the Whoop Velocity setting and reaches full depth at 127.
+
+## Next
+
+Slide, step lane, ratchets and beat-synced ducking, then the timbre section, filter and LFOs.
+
+## Build it yourself
+
+    cmake -B build -DCMAKE_BUILD_TYPE=Release
+    cmake --build build --config Release
+    ctest --test-dir build -C Release
+
+Built with [JUCE](https://juce.com).
