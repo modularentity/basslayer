@@ -2,6 +2,7 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "BassEngine.h"
+#include <map>
 
 class BasslayerProcessor final : public juce::AudioProcessor
 {
@@ -38,7 +39,22 @@ public:
     // Step lane. The interface writes it and the audio thread reads it, one packed byte per step.
     basslayer::Step getStep (int index) const;
     void setStep (int index, const basslayer::Step&);
-    int getPlayingStep() const { return playingStep.load(); } // -1 when the host is stopped
+    int getPlayingStep() const { return playingStep.load(); }   // -1 when the host is stopped
+    float getLastBpm() const { return lastBpm.load(); }
+    float getBeatPosition() const { return beatPosition.load(); } // 0 to 1 through the beat, or -1
+
+    // Presets hold every setting except Tune, plus the step lane unless the user keeps their own steps.
+    void loadFactoryPreset (int index);
+    bool loadUserPreset (const juce::File&);
+    bool saveUserPreset (const juce::String& name);
+    juce::File getUserPresetFile (const juce::String& name) const;
+    juce::Array<juce::File> getUserPresets() const;
+    juce::String getPresetName() const;
+    bool isPresetEdited() const;
+    bool getKeepSteps() const;
+    void setKeepSteps (bool);
+    static juce::File defaultPresetFolder();
+    juce::File presetFolder = defaultPresetFolder();
 
     juce::AudioProcessorValueTreeState state;
 
@@ -53,7 +69,7 @@ private:
                        *attack, *decay, *sustain, *release, *velLevel, *output,
                        *laneOn, *slideTime, *ratGate, *ratFade, *duckOn, *duckDepth, *duckHold, *duckRel,
                        *timbreOn, *drive, *asym, *fold, *follow, *clean, *tone, *h2, *h3, *h4, *h5,
-                       *fmAmt, *fmRatio, *fmDecay, *fmSus, *sizzle, *sizzleFreq, *sizzleDec, *sizzleSweep,
+                       *fmAmt, *fmRatio, *fmDecay, *fmSus, *crush, *crushBits, *crushRate, *crushLow, *crushHigh,
                        *noiseLevel, *noiseType, *noiseMode, *noiseDec, *noiseHP, *noiseLP,
                        *noiseDuck, *duckHigh, *duckXover,
                        *filterMode, *filterCut, *filterRes, *filterTrack, *filterHarm;
@@ -63,6 +79,14 @@ private:
 
     std::array<std::atomic<juce::uint8>, basslayer::numSteps> steps {};
     std::atomic<int> playingStep { -1 };
+    std::atomic<float> beatPosition { -1.0f }, lastBpm { 136.0f };
+
+    void applyPreset (const juce::String& name, const std::map<juce::String, float>& values, const basslayer::Lane&);
+    void rememberPreset();
+    juce::String packedSteps() const;
+    std::vector<float> rememberedValues;
+    juce::String rememberedSteps;
+    bool editedWhenLoaded = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BasslayerProcessor)
 };

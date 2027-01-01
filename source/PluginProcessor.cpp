@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Presets.h"
 
 namespace
 {
@@ -23,7 +24,9 @@ basslayer::Step unpack (juce::uint8 b)
     return { juce::jmin (2, b & 3), (b & 4) != 0, (b & 8) != 0, ((b >> 4) & 3) + 1 };
 }
 
-const juce::Identifier stepsProperty { "steps" };
+const juce::Identifier stepsProperty { "steps" }, presetProperty { "preset" }, editedProperty { "presetEdited" },
+                       keepStepsProperty { "keepSteps" };
+const char* const presetExtension = ".basslayer";
 
 juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
 {
@@ -91,13 +94,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     add ("fmDecay", "FM Decay", logRange (10.0f, 800.0f), 90.0f, "ms", 0);
     add ("fmSus", "FM Sustain", { 0.0f, 100.0f, 0.1f }, 25.0f, "%", 0);
 
-    add ("sizzle", "Sizzle", { 0.0f, 100.0f, 0.1f }, 0.0f, "%", 0);
-    add ("sizzleFreq", "Sizzle Freq", logRange (1000.0f, 9000.0f), 3500.0f, "Hz", 0);
-    add ("sizzleDec", "Sizzle Decay", logRange (8.0f, 300.0f), 40.0f, "ms", 0);
-    add ("sizzleSweep", "Sizzle Sweep", { -3.0f, 3.0f, 0.01f }, 0.0f, "oct", 2);
+    // Sizzle lived here until 0.5. Its IDs (sizzle, sizzleFreq, sizzleDec, sizzleSweep) must not be used again.
 
     layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "noiseType", since }, "Noise Type",
-                                                              juce::StringArray { "White", "Pink", "Blue", "Crackle", "Digital" }, 0));
+                                                              juce::StringArray { "White", "Pink", "Blue", "Crackle", "Digital" }, 3));
     layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "noiseMode", since }, "Noise Mode",
                                                               juce::StringArray { "Burst", "Bed" }, 0));
     add ("noiseLevel", "Noise Level", { 0.0f, 100.0f, 0.1f }, 0.0f, "%", 0);
@@ -123,13 +123,20 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
         const auto id = "lfo" + juce::String (i), name = "LFO " + juce::String (i) + " ";
 
         layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { id + "Target", since }, name + "Target",
-            juce::StringArray { "Off", "Tone", "Cutoff", "Resonance", "Drive", "Fold", "Sizzle", "Noise", "Duck", "Whoop" }, 0));
+            juce::StringArray { "Off", "Tone", "Cutoff", "Resonance", "Drive", "Fold", "Crush", "Noise", "Duck", "Whoop" }, 0));
         layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { id + "Shape", since }, name + "Shape",
             juce::StringArray { "Sine", "Triangle", "Saw", "Square", "Random" }, 0));
         layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { id + "Rate", since }, name + "Rate",
             juce::StringArray { "1/16", "1/8T", "1/8", "3/16", "1/4", "3/8", "1/2", "1 bar", "2 bars", "4 bars" }, 6));
         add ((id + "Depth").toRawUTF8(), (name + "Depth").toRawUTF8(), { -100.0f, 100.0f, 0.1f }, 50.0f, "%", 0);
     }
+
+    since = 5;
+    add ("crush", "Crush Level", { 0.0f, 100.0f, 0.1f }, 0.0f, "%", 0);
+    add ("crushBits", "Crush Bits", { 1.0f, 8.0f, 0.1f }, 3.0f, "bits", 1);
+    add ("crushRate", "Crush Rate", { 4.0f, 64.0f, 1.0f, 0.5f }, 16.0f, "x", 0);
+    add ("crushLow", "Crush Low Cut", logRange (60.0f, 4000.0f), 400.0f, "Hz", 0);
+    add ("crushHigh", "Crush High Cut", logRange (1000.0f, 16000.0f), 6000.0f, "Hz", 0);
 
     return layout;
 }
@@ -158,8 +165,8 @@ BasslayerProcessor::BasslayerProcessor()
     h4 = get ("h4");                 h5 = get ("h5");
     fmAmt = get ("fmAmt");           fmRatio = get ("fmRatio");
     fmDecay = get ("fmDecay");       fmSus = get ("fmSus");
-    sizzle = get ("sizzle");         sizzleFreq = get ("sizzleFreq");
-    sizzleDec = get ("sizzleDec");   sizzleSweep = get ("sizzleSweep");
+    crush = get ("crush");           crushBits = get ("crushBits");   crushRate = get ("crushRate");
+    crushLow = get ("crushLow");     crushHigh = get ("crushHigh");
     noiseLevel = get ("noiseLevel"); noiseType = get ("noiseType");   noiseMode = get ("noiseMode");
     noiseDec = get ("noiseDec");     noiseHP = get ("noiseHP");       noiseLP = get ("noiseLP");
     noiseDuck = get ("noiseDuck");   duckHigh = get ("duckHigh");     duckXover = get ("duckXover");
@@ -173,6 +180,9 @@ BasslayerProcessor::BasslayerProcessor()
         lfos[i] = { get ((id + "Target").toRawUTF8()), get ((id + "Shape").toRawUTF8()),
                     get ((id + "Rate").toRawUTF8()), get ((id + "Depth").toRawUTF8()) };
     }
+
+    state.state.setProperty (presetProperty, "Plain Sine", nullptr);
+    rememberPreset();
 }
 
 void BasslayerProcessor::prepareToPlay (double sampleRate, int)
@@ -225,10 +235,11 @@ basslayer::Params BasslayerProcessor::readParams() const
     t.fmRatio = juce::roundToInt (fmRatio->load());
     t.fmDecayMs = fmDecay->load();
     t.fmSustain = fmSus->load() / 100.0f;
-    t.sizzle = sizzle->load() / 100.0f;
-    t.sizzleHz = sizzleFreq->load();
-    t.sizzleDecayMs = sizzleDec->load();
-    t.sizzleSweep = sizzleSweep->load();
+    t.crush = crush->load() / 100.0f;
+    t.crushBits = crushBits->load();
+    t.crushRate = juce::roundToInt (crushRate->load());
+    t.crushLowHz = crushLow->load();
+    t.crushHighHz = crushHigh->load();
     t.noise = noiseLevel->load() / 100.0f;
     t.noiseType = static_cast<basslayer::NoiseType> (juce::roundToInt (noiseType->load()));
     t.noiseBed = noiseMode->load() > 0.5f;
@@ -316,6 +327,8 @@ void BasslayerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         return t;
     };
 
+    lastBpm.store ((float) start.bpm);
+    beatPosition.store (start.playing ? (float) (start.quarters - std::floor (start.quarters)) : -1.0f);
     playingStep.store (start.playing ? (int) ((juce::int64) std::floor (start.quarters * 4.0) & 15) : -1);
 
     auto render = [&] (int end)
@@ -346,13 +359,9 @@ void BasslayerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 
 void BasslayerProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
-    juce::StringArray values;
-
-    for (auto& step : steps)
-        values.add (juce::String ((int) step.load()));
-
     auto tree = state.copyState();
-    tree.setProperty (stepsProperty, values.joinIntoString (" "), nullptr);
+    tree.setProperty (editedProperty, isPresetEdited(), nullptr);
+    tree.setProperty (stepsProperty, packedSteps(), nullptr);
 
     if (auto xml = tree.createXml())
         copyXmlToBinary (*xml, dest);
@@ -372,9 +381,168 @@ void BasslayerProcessor::setStateInformation (const void* data, int size)
             steps[(size_t) i].store (pack (unpack ((juce::uint8) (values[i].getIntValue() & 63))));
 
         state.replaceState (juce::ValueTree::fromXml (*xml));
+        editedWhenLoaded = state.state.getProperty (editedProperty, false);
+        rememberPreset();
     }
 }
 
+//==============================================================================
+// Presets. Everything here runs on the message thread.
+
+juce::String BasslayerProcessor::packedSteps() const
+{
+    juce::StringArray values;
+
+    for (auto& step : steps)
+        values.add (juce::String ((int) step.load()));
+
+    return values.joinIntoString (" ");
+}
+
+void BasslayerProcessor::applyPreset (const juce::String& name, const std::map<juce::String, float>& values, const basslayer::Lane& lane)
+{
+    for (auto* parameter : getParameters())
+    {
+        auto* p = dynamic_cast<juce::RangedAudioParameter*> (parameter);
+
+        if (p == nullptr || p->paramID == "tune") // tuning belongs to the track, so presets leave it alone
+            continue;
+
+        const auto found = values.find (p->paramID);
+        const auto target = found != values.end() ? p->convertTo0to1 (found->second) : p->getDefaultValue();
+
+        if (std::abs (p->getValue() - target) > 1.0e-7f)
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (target);
+            p->endChangeGesture();
+        }
+    }
+
+    if (! getKeepSteps())
+        for (int i = 0; i < basslayer::numSteps; ++i)
+            steps[(size_t) i].store (pack (lane[(size_t) i]));
+
+    state.state.setProperty (presetProperty, name, nullptr);
+    editedWhenLoaded = false;
+    rememberPreset();
+    updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
+}
+
+void BasslayerProcessor::loadFactoryPreset (int index)
+{
+    const auto& preset = getFactoryPresets()[(size_t) index];
+    std::map<juce::String, float> values;
+
+    for (auto& pair : juce::StringArray::fromTokens (preset.values, ";", ""))
+        if (pair.isNotEmpty())
+            values[pair.upToFirstOccurrenceOf ("=", false, false)] = pair.fromFirstOccurrenceOf ("=", false, false).getFloatValue();
+
+    applyPreset (preset.name, values, parseSteps (preset.steps));
+}
+
+bool BasslayerProcessor::loadUserPreset (const juce::File& file)
+{
+    const auto xml = juce::parseXML (file);
+
+    if (xml == nullptr || ! xml->hasTagName ("BasslayerPreset"))
+        return false;
+
+    std::map<juce::String, float> values;
+
+    for (auto* e : xml->getChildWithTagNameIterator ("PARAM"))
+        values[e->getStringAttribute ("id")] = (float) e->getDoubleAttribute ("value");
+
+    const auto packed = juce::StringArray::fromTokens (xml->getStringAttribute ("steps"), false);
+    basslayer::Lane lane {};
+
+    for (int i = 0; i < basslayer::numSteps; ++i)
+        lane[(size_t) i] = unpack ((juce::uint8) (packed[i].getIntValue() & 63));
+
+    applyPreset (file.getFileNameWithoutExtension(), values, lane);
+    return true;
+}
+
+bool BasslayerProcessor::saveUserPreset (const juce::String& name)
+{
+    const auto file = getUserPresetFile (name);
+
+    if (file == juce::File() || ! presetFolder.createDirectory())
+        return false;
+
+    juce::XmlElement xml ("BasslayerPreset");
+    xml.setAttribute ("version", JucePlugin_VersionString);
+    xml.setAttribute ("steps", packedSteps());
+
+    for (auto* parameter : getParameters())
+    {
+        if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (parameter); p != nullptr && p->paramID != "tune")
+        {
+            auto* e = xml.createNewChildElement ("PARAM");
+            e->setAttribute ("id", p->paramID);
+            e->setAttribute ("value", p->convertFrom0to1 (p->getValue()));
+        }
+    }
+
+    if (! xml.writeTo (file))
+        return false;
+
+    state.state.setProperty (presetProperty, file.getFileNameWithoutExtension(), nullptr);
+    editedWhenLoaded = false;
+    rememberPreset();
+    return true;
+}
+
+juce::File BasslayerProcessor::getUserPresetFile (const juce::String& name) const
+{
+    const auto legal = juce::File::createLegalFileName (name.trim());
+    return legal.isEmpty() ? juce::File() : presetFolder.getChildFile (legal + presetExtension);
+}
+
+juce::Array<juce::File> BasslayerProcessor::getUserPresets() const
+{
+    auto files = presetFolder.findChildFiles (juce::File::findFiles, false, "*" + juce::String (presetExtension));
+    files.sort();
+    return files;
+}
+
+juce::File BasslayerProcessor::defaultPresetFolder()
+{
+   #if JUCE_MAC
+    return juce::File ("~/Library/Audio/Presets/modularentity/Basslayer");
+   #else
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("modularentity/Basslayer/Presets");
+   #endif
+}
+
+juce::String BasslayerProcessor::getPresetName() const   { return state.state.getProperty (presetProperty, "Custom").toString(); }
+bool BasslayerProcessor::getKeepSteps() const            { return state.state.getProperty (keepStepsProperty, false); }
+void BasslayerProcessor::setKeepSteps (bool keep)        { state.state.setProperty (keepStepsProperty, keep, nullptr); }
+
+void BasslayerProcessor::rememberPreset()
+{
+    rememberedValues.clear();
+
+    for (auto* p : getParameters())
+        rememberedValues.push_back (p->getValue());
+
+    rememberedSteps = packedSteps();
+}
+
+bool BasslayerProcessor::isPresetEdited() const
+{
+    if (editedWhenLoaded || rememberedSteps != packedSteps())
+        return true;
+
+    for (size_t i = 0; i < rememberedValues.size(); ++i)
+        if (std::abs (rememberedValues[i] - getParameters()[(int) i]->getValue()) > 1.0e-5f
+            && getParameters()[(int) i] != state.getParameter ("tune"))
+            return true;
+
+    return false;
+}
+
+//==============================================================================
 juce::AudioProcessorEditor* BasslayerProcessor::createEditor() { return new BasslayerEditor (*this); }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new BasslayerProcessor(); }

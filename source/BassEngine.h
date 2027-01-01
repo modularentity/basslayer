@@ -66,7 +66,7 @@ inline Params withLfos (const Params& p, double songQuarters, double bpm)
             case LfoTarget::resonance: push (m.timbre.resonance); break;
             case LfoTarget::drive:     push (m.timbre.driveDb); break;
             case LfoTarget::fold:      push (m.timbre.fold); break;
-            case LfoTarget::sizzle:    push (m.timbre.sizzle); break;
+            case LfoTarget::crush:     push (m.timbre.crush); break;
             case LfoTarget::noise:     push (m.timbre.noise); break;
             case LfoTarget::duck:      push (m.duckDepthDb); break;
             case LfoTarget::whoop:     push (m.whoopDepth); break;
@@ -123,14 +123,16 @@ inline double whoopAmount (const Params& p, int velocity)
 struct VoiceSum
 {
     double dry = 0.0;                                // the plain sine, used while the timbre section is off
-    std::array<double, oversampling> body {}, sizzle {};
+    std::array<double, oversampling> body {}, crush {};
     double noise = 0.0;                              // summed noise envelopes
 };
 
 // Timbre settings that can move while a note sounds
 struct LiveTimbre
 {
-    double fmDepth = 0.0, sizzleGain = 0.0, noiseGain = 0.0;
+    double fmDepth = 0.0, crushGain = 0.0, noiseGain = 0.0;
+    double crushSteps = 4.0; // quantiser steps from zero to full level
+    int crushRate = 16;
 };
 
 class Voice
@@ -156,8 +158,8 @@ public:
         fmEnv = 1.0;
         fmPhase = fmOffset = 0.0;
 
-        sizzleIndex = std::clamp (1.2 * t.sizzleHz / targetHz, 12.0, 220.0);
-        sizzleRing.start (coefFor (std::max (0.002, t.sizzleDecayMs / 3000.0)));
+        crushSlot = -1;
+        crushHeld = 0.0;
         noiseRing.start (coefFor (std::max (0.002, t.noiseDecayMs / 3000.0)));
         ringStep = 1.0 / (0.0008 * sr);
 
@@ -194,7 +196,7 @@ public:
     }
 
     // A new note has taken over. The old one fades along a smooth curve: a sudden cut would click, and a long
-    // overlap would let the two notes beat against each other. Sizzle and noise ring on, as they do in the demo.
+    // overlap would let the two notes beat against each other. Noise bursts ring on, as they do in the demo.
     void choke()
     {
         release();
@@ -206,12 +208,12 @@ public:
     void kill()
     {
         stage = Stage::idle;
-        sizzleRing.level = noiseRing.level = 0.0;
-        sizzleRing.rising = noiseRing.rising = false;
+        noiseRing.level = 0.0;
+        noiseRing.rising = false;
     }
 
     bool isActive() const      { return stage != Stage::idle; }
-    bool isRinging() const     { return sizzleRing.isActive() || noiseRing.isActive(); }
+    bool isRinging() const     { return noiseRing.isActive(); }
     bool isHeld() const        { return stage == Stage::attack || stage == Stage::decay; }
     int  getNote() const       { return note; }
 
@@ -257,7 +259,7 @@ private:
         return std::pow (10.0, -p.velToLevelDb * (1.0 - velocity / 127.0) / 20.0);
     }
 
-    // The short envelope behind each sizzle or noise burst
+    // The short envelope behind each noise burst
     struct Ring
     {
         void start (double decayCoef) { coef = decayCoef; level = 0.0; rising = true; }
@@ -310,21 +312,31 @@ private:
     {
         const auto envStep = (env - startEnv) / oversampling, gainStep = (env * fade() - startGain) / oversampling;
         const auto subCycles = cycles / oversampling;
-        const bool useFm = live.fmDepth > 1.0e-6, useSizzle = live.sizzleGain > 1.0e-6 && sizzleRing.isActive();
+        const bool useFm = live.fmDepth > 1.0e-6, useCrush = live.crushGain > 1.0e-6;
         const auto bend = subCycles * fmRatio * live.fmDepth * fmEnv;
 
-        const auto sizzleCycles = sizzleIndex * sizzleRing.level / twoPi;
-        const bool hasBody = startGain > 0.0 || env > 0.0; // false once only sizzle or noise is ringing
+        const bool hasBody = startGain > 0.0 || env > 0.0; // false once only noise is ringing
 
-        for (int i = 0; (hasBody || useSizzle) && i < oversampling; ++i)
+        for (int i = 0; hasBody && i < oversampling; ++i)
         {
             const auto x = fastSin (startPhase + i * subCycles + fmOffset);
 
-            if (hasBody)
-                sum.body[(size_t) i] += shaper.process (x, startEnv + i * envStep) * (startGain + i * gainStep) * level;
+            const auto gain = (startGain + i * gainStep) * level;
 
-            if (useSizzle)
-                sum.sizzle[(size_t) i] += fastSin (sizzleCycles * x) * level * live.sizzleGain;
+            sum.body[(size_t) i] += shaper.process (x, startEnv + i * envStep) * gain;
+
+            if (useCrush) // hold the wave, then round it. The holds follow the note's own cycle
+            {
+                const auto slot = (int) std::floor ((startPhase + i * subCycles) * live.crushRate);
+
+                if (slot != crushSlot)
+                {
+                    crushSlot = slot;
+                    crushHeld = std::round (shaper.crushSource (x) * live.crushSteps) / live.crushSteps;
+                }
+
+                sum.crush[(size_t) i] += crushHeld * gain * live.crushGain;
+            }
 
             if (useFm) // a second sine at a whole-number ratio bends the pitch of the first
             {
@@ -338,7 +350,6 @@ private:
         fmEnv = fmSustain + (fmEnv - fmSustain) * fmCoef;
 
         sum.noise += noiseRing.level * level;
-        sizzleRing.advance (ringStep);
         noiseRing.advance (ringStep);
     }
 
@@ -359,26 +370,37 @@ private:
 
     int fmRatio = 1;
     double fmPhase = 0.0, fmOffset = 0.0, fmEnv = 0.0, fmSustain = 0.0, fmCoef = 0.0;
-    double sizzleIndex = 12.0, ringStep = 1.0;
-    Ring sizzleRing, noiseRing;
+    double ringStep = 1.0, crushHeld = 0.0;
+    int crushSlot = -1;
+    Ring noiseRing;
 };
 
-// Where the kick duck is between open (0) and fully down (1), for a kick on every beat.
+// Where the kick duck is between open (0) and fully down (1), in even steps of dB, for a kick on every beat.
 // It depends only on the song position, so every pass of a loop is identical.
+//
+// The way down is a smooth curve in level, not in dB. A deep dip in dB would do nearly all of its work in the
+// first millisecond, which clicks.
 inline double duckAmount (const Params& p, const Transport& t)
 {
     if (! p.duckOn || ! t.playing)
         return 0.0;
 
-    constexpr double leadMs = 4.0, curve = 1.2; // the dip lands just before the kick
+    constexpr double leadMs = 12.0, curve = 1.2; // the dip is complete as the kick lands
 
     const auto beatMs = 60000.0 / t.bpm;
     const auto sinceMs = (t.quarters - std::floor (t.quarters)) * beatMs;
     const auto u = std::clamp ((sinceMs - p.duckHoldMs) / p.duckRecoveryMs, 0.0, 1.0);
     const auto recovering = 1.0 - std::pow (u, curve);
-    const auto approaching = 1.0 - (beatMs - sinceMs) / leadMs;
+    const auto x = 1.0 - (beatMs - sinceMs) / leadMs;
 
-    return std::max (recovering, approaching);
+    if (x <= 0.0)
+        return recovering;
+
+    const auto bottomDb = std::max (1.0, (double) p.duckDepthDb);
+    const auto bottom = std::pow (10.0, -bottomDb / 20.0);
+    const auto gain = 1.0 - (1.0 - bottom) * x * x * x * (10.0 + x * (6.0 * x - 15.0));
+
+    return std::max (recovering, -20.0 * std::log10 (gain) / bottomDb);
 }
 
 inline double duckGainDb (const Params& p, const Transport& t) { return -p.duckDepthDb * duckAmount (p, t); }
@@ -397,23 +419,15 @@ public:
 
     void reset()
     {
-        for (auto* f : { &subCut1, &subCut2, &tone1, &tone2, &shelf, &sizzle1, &sizzle2, &noiseHigh, &noiseLow }) f->reset();
+        for (auto* f : { &subCut1, &subCut2, &tone1, &tone2, &shelf, &crushLow1, &crushLow2, &crushHigh1, &crushHigh2, &noiseHigh, &noiseLow }) f->reset();
         filter.reset();
         bodyDown.reset();
-        sizzleDown.reset();
+        crushDown.reset();
         noise.reset (sr);
         subCut1.setHighPass (25.0, sr);
         subCut2.setHighPass (25.0, sr);
         duck = bed = 0.0;
-        sweepAge = -1.0;
         fresh = true;
-    }
-
-    void noteStarted (const TimbreParams& p)
-    {
-        sweepAge = std::abs (p.sizzleSweep) > 0.0f ? 0.0 : -1.0;
-        sweepOctaves = p.sizzleSweep;
-        sweepSamples = std::max (0.01, p.sizzleDecayMs * 0.001) * sr;
     }
 
     // Called every few samples. Everything set here glides, so automation does not step.
@@ -426,8 +440,12 @@ public:
         cornerTarget = std::log2 (p.duckCornerHz);
         noiseHighTarget = std::log2 (p.noiseHpHz);
         noiseLowTarget = std::log2 (p.noiseLpHz);
-        sizzleTarget = std::log2 (p.sizzleHz * 0.6);
-        liveTarget = { 4.0 * std::pow (p.fmAmount, 1.4), p.sizzle * 0.22, p.noiseBed ? 0.0 : p.noise * noiseScale };
+        crushLowTarget = std::log2 (p.crushLowHz);
+        crushHighTarget = std::log2 (p.crushHighHz);
+        liveTarget = { 4.0 * std::pow (p.fmAmount, 1.4), p.crush * p.crush * crushScale, p.noiseBed ? 0.0 : p.noise * noiseScale,
+                       std::exp2 (p.crushBits - 1.0), p.crushRate };
+        live.crushSteps = liveTarget.crushSteps;
+        live.crushRate = liveTarget.crushRate;
         bedTarget = p.noiseBed && playing ? p.noise * noiseScale : 0.0; // a bed must not hiss while Live is stopped
 
         if (fresh)
@@ -435,7 +453,7 @@ public:
             fresh = false;
             shaper.snap();
             live = liveTarget;
-            toneNow = toneTarget; cornerNow = cornerTarget; sizzleNow = sizzleTarget;
+            toneNow = toneTarget; cornerNow = cornerTarget; crushLowNow = crushLowTarget; crushHighNow = crushHighTarget;
             noiseHighNow = noiseHighTarget; noiseLowNow = noiseLowTarget;
             setFilters();
         }
@@ -452,7 +470,7 @@ public:
 
         shaper.glide (glideCoef);
         live.fmDepth += (liveTarget.fmDepth - live.fmDepth) * glideCoef;
-        live.sizzleGain += (liveTarget.sizzleGain - live.sizzleGain) * glideCoef;
+        live.crushGain += (liveTarget.crushGain - live.crushGain) * glideCoef;
         live.noiseGain += (liveTarget.noiseGain - live.noiseGain) * glideCoef;
         bed += (bedTarget - bed) * fadeCoef;
 
@@ -462,21 +480,14 @@ public:
         if (glideTo (toneNow, toneTarget))
             setToneFilter();
 
-        if (glideTo (sizzleNow, sizzleTarget))
-            setSizzleFilter (sizzleNow);
+        if (glideTo (crushLowNow, crushLowTarget) | glideTo (crushHighNow, crushHighTarget))
+            setCrushFilters();
 
         if (glideTo (noiseHighNow, noiseHighTarget))
             noiseHigh.setHighPass (std::exp2 (noiseHighNow), sr);
 
         if (glideTo (noiseLowNow, noiseLowTarget))
             noiseLow.setLowPass (std::exp2 (noiseLowNow), sr);
-
-        if (sweepAge >= 0.0)
-        {
-            const auto left = std::max (0.0, 1.0 - sweepAge / sweepSamples);
-            setSizzleFilter (sizzleNow + sweepOctaves * left);
-            sweepAge = left > 0.0 ? sweepAge + 1.0 : -1.0;
-        }
 
         // Low band dips by Depth, everything else by High Depth. The limit only acts when the position jumps.
         const auto maxMove = 1.0 / (0.0015 * sr);
@@ -494,11 +505,11 @@ public:
         if (! filter.skip (t.filterMode))
             body = filter.process (body, t.filterMode, cutoffOctaves, t.resonance, glideCoef, sr);
 
-        const auto sizzle = sizzle2.process (sizzle1.process (sizzleDown.process (in.sizzle)));
+        const auto crush = crushHigh2.process (crushHigh1.process (crushLow2.process (crushLow1.process (crushDown.process (in.crush)))));
         const auto hiss = in.noise * live.noiseGain + bed;
         const auto noiseIn = hiss > 1.0e-7 ? noise.next (t.noiseType) * hiss : 0.0;
 
-        return (shelf.process (body) + sizzle) * highGain + noiseLow.process (noiseHigh.process (noiseIn)) * noiseGain;
+        return (shelf.process (body) + crush) * highGain + noiseLow.process (noiseHigh.process (noiseIn)) * noiseGain;
     }
 
 private:
@@ -517,7 +528,7 @@ private:
         shelf.setLowShelf (std::exp2 (cornerNow), sr, 0.0);
         noiseHigh.setHighPass (std::exp2 (noiseHighNow), sr);
         noiseLow.setLowPass (std::exp2 (noiseLowNow), sr);
-        setSizzleFilter (sizzleNow);
+        setCrushFilters();
     }
 
     void setToneFilter()
@@ -526,28 +537,27 @@ private:
         tone2.setLowPass (std::exp2 (toneNow), sr);
     }
 
-    void setSizzleFilter (double octaves)
+    void setCrushFilters()
     {
-        const auto hz = std::max (60.0, std::exp2 (octaves));
-        sizzle1.setHighPass (hz, sr);
-        sizzle2.setHighPass (hz, sr);
+        for (auto* f : { &crushLow1, &crushLow2 })   f->setHighPass (std::exp2 (crushLowNow), sr);
+        for (auto* f : { &crushHigh1, &crushHigh2 }) f->setLowPass (std::exp2 (crushHighNow), sr);
     }
 
-    static constexpr double noiseScale = 0.3;
+    static constexpr double noiseScale = 0.3, crushScale = 2.8;
 
     Shaper shaper;
     LiveTimbre live, liveTarget;
     Noise noise;
-    Decimator bodyDown, sizzleDown;
+    Decimator bodyDown, crushDown;
     ResonantFilter filter;
     double cutoffOctaves = 13.5;
-    Filter subCut1, subCut2, tone1, tone2, shelf, sizzle1, sizzle2, noiseHigh, noiseLow;
+    Filter subCut1, subCut2, tone1, tone2, shelf, crushLow1, crushLow2, crushHigh1, crushHigh2, noiseHigh, noiseLow;
 
     double sr = 48000.0, glideCoef = 1.0, fadeCoef = 1.0;
-    double toneNow = 0.0, toneTarget = 0.0, cornerNow = 0.0, cornerTarget = 0.0, sizzleNow = 0.0, sizzleTarget = 0.0;
+    double toneNow = 0.0, toneTarget = 0.0, cornerNow = 0.0, cornerTarget = 0.0, crushLowNow = 0.0, crushLowTarget = 0.0,
+           crushHighNow = 0.0, crushHighTarget = 0.0;
     double noiseHighNow = 0.0, noiseHighTarget = 0.0, noiseLowNow = 0.0, noiseLowTarget = 0.0;
     double duck = 0.0, bed = 0.0, bedTarget = 0.0;
-    double sweepAge = -1.0, sweepOctaves = 0.0, sweepSamples = 1.0;
     bool fresh = true;
 };
 
@@ -732,7 +742,6 @@ private:
 
         currentIndex = (currentIndex + 1) % (int) voices.size();
         current().start (p, note, velocity, whoop, rise, slideFromHz, sr);
-        timbre.noteStarted (p.timbre);
     }
 
     void runTimers()
@@ -756,7 +765,7 @@ private:
         }
     }
 
-    std::array<Voice, 16> voices; // enough for long sizzle and noise tails under fast ratchets
+    std::array<Voice, 16> voices; // enough for long noise tails under fast ratchets
     TimbreSection timbre;
     Params now;                  // the settings with the LFOs applied, refreshed every 16 samples
     double mix = 0.0, freeQuarters = 0.0, depthNow = 0.0, depthTarget = 0.0, depthCoef = 1.0;

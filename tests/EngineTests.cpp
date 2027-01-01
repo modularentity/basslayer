@@ -259,7 +259,8 @@ static void laneTests (double sr)
     near ("duck on the kick, dB", duckGainDb (p, { true, 2.0, 136 }), -18, 1e-9);
     near ("duck during hold, dB", duckGainDb (p, { true, 2.0 + 0.029 * 136 / 60, 136 }), -18, 1e-9);
     near ("duck recovered, dB", duckGainDb (p, { true, 2.0 + 0.201 * 136 / 60, 136 }), 0, 1e-9);
-    near ("duck 1 ms before the kick, dB", duckGainDb (p, { true, 3.0 - 0.001 * 136 / 60, 136 }), -13.5, 0.01);
+    near ("duck halfway down, level", std::pow (10.0, duckGainDb (p, { true, 3.0 - 0.006 * 136 / 60, 136 }) / 20), (1 + std::pow (10.0, -0.9)) / 2, 0.001);
+    near ("duck 13 ms before the kick, dB", duckGainDb (p, { true, 3.0 - 0.013 * 136 / 60, 136 }), 0, 1e-9);
     near ("duck while stopped, dB", duckGainDb (p, { false, 2.0, 136 }), 0, 1e-9);
     p.duckRecoveryMs = 400.0f; // longer than a beat allows
     check (std::abs (duckGainDb (p, { true, 2.99999999, 136 }) + 18) < 0.01, "long recovery still meets the next kick", duckGainDb (p, { true, 2.99999999, 136 }), -18);
@@ -326,6 +327,28 @@ static void overlapTest (double sr)
     check (cut < attack - 12, "overlap click against the attack, dB", cut, attack);
 }
 
+static double harmonicDb (const std::vector<float>& x, double hz, double sr, double from, double length);
+
+// The duck must add nothing in the click range, at any depth
+static void duckClickTest (double sr)
+{
+    Params p;
+    p.whoopMode = WhoopMode::off; p.sustain = 1.0f; p.duckHoldMs = 119; p.duckRecoveryMs = 157;
+    auto& t = p.timbre;
+    t.on = true; t.driveDb = 36; t.asymmetry = 0; t.follow = 0.3f; t.clean = 0; t.toneHz = 4319;
+    t.filterMode = FilterMode::lowPass; t.cutoffHz = 148; t.resonance = 0.12f; t.harmonics = { 0.8f, 0.2f, 0.5f, 0.7f };
+    t.duckHighDb = 5.5f; t.duckCornerHz = 193;
+    const auto measure = [&] { const auto x = playSteps (p, Lane {}, { { 0, 33, 127 } }, 32, sr); return clickiness ({ x.begin(), x.end() }, 0.3, 3.4, sr); };
+    const auto plain = measure();
+    p.duckOn = true;
+    for (float depth : { 18.0f, 28.8f, 36.0f })
+    {
+        p.duckDepthDb = depth;
+        const auto ducked = measure();
+        check (ducked < plain + 3, "duck click at " + std::to_string ((int) depth) + " dB against the bass alone, dB", ducked, plain);
+    }
+}
+
 static double harmonicDb (const std::vector<float>& x, double hz, double sr, double from, double length)
 {
     double re = 0, im = 0, sum = 0;
@@ -376,17 +399,38 @@ static void timbreTests (double sr)
                 stray = std::max (stray, harmonicDb (x, hz, sr, 0.4, 0.5));
     check (stray < -75, "loudest folded harmonic, dB", stray, -90);
 
+    // The bitcrusher stays in key at every rate, and leaves the low end alone
+    {
+        Params c;
+        c.whoopMode = WhoopMode::off; c.sustain = 1.0f;
+        c.timbre.on = true; c.timbre.driveDb = 0; c.timbre.asymmetry = 0;
+        const auto clean = render (c, { { 0, 45, 127 } }, 1.0, sr);
+        for (int rate : { 4, 7, 16, 33, 64 })
+        {
+            c.timbre.crush = 1.0f; c.timbre.crushRate = rate; c.timbre.crushBits = 2.3f; c.timbre.crushHighHz = 16000;
+            const auto y = render (c, { { 0, 45, 127 } }, 1.0, sr);
+            double added = -200, off = -200;
+            for (int k = 4; k < 100; ++k)
+            {
+                added = std::max (added, harmonicDb (y, 110.0 * k, sr, 0.4, 0.5));
+                for (double d : { 0.2, 0.364, 0.5, 0.727 }) off = std::max (off, harmonicDb (y, 110.0 * (k + d), sr, 0.4, 0.5));
+            }
+            check (added > -30 && off < added - 35, "crush x" + std::to_string (rate) + ": loudest out-of-key part, dB", off, added);
+            near ("crush leaves the fundamental alone, dB", harmonicDb (y, 110, sr, 0.4, 0.5), harmonicDb (clean, 110, sr, 0.4, 0.5), 0.6);
+        }
+    }
+
     // Switching the section on and off must not jump, and a bed must be silent while the host is stopped
     p.timbre.noise = 1.0f; p.timbre.noiseBed = true;
     near ("noise bed while stopped", peak (render (p, {}, 0.5, sr), 0, 1u << 30), 0.0, 1e-9);
     check (peak (playSteps (p, Lane {}, {}, 4, sr), 0, 1u << 30) > 0.05, "noise bed while playing", peak (playSteps (p, Lane {}, {}, 4, sr), 0, 1u << 30), 0.3);
 
-    p.timbre.noiseBed = false; p.timbre.sizzle = 1.0f; p.timbre.sizzleSweep = 2.0f; p.timbre.fmAmount = 1.0f; p.timbre.fmRatio = 7;
+    p.timbre.noiseBed = false; p.timbre.crush = 1.0f; p.timbre.crushBits = 1.0f; p.timbre.fmAmount = 1.0f; p.timbre.fmRatio = 7;
     p.timbre.harmonics = { 1.0f, 1.0f, 1.0f, 1.0f }; p.timbre.fold = 1.0f; p.timbre.driveDb = 36;
     const auto extreme = render (p, { { 0, 33, 127 }, { 0.1, 60, 127 }, { 0.2, 24, 127 }, { 0.3, 24, 0 } }, 3.0, sr);
     bool finite = true;
     for (auto v : extreme) finite = finite && std::isfinite (v);
-    check (finite && peak (extreme, 0, 1u << 30) < 4, "everything at maximum stays finite", peak (extreme, 0, 1u << 30), 2);
+    check (finite && peak (extreme, 0, 1u << 30) < 6, "everything at maximum stays finite", peak (extreme, 0, 1u << 30), 2);
     near ("and falls silent", peak (extreme, (size_t) (2.5 * sr), extreme.size()), 0.0, 1e-4);
 }
 
@@ -539,6 +583,7 @@ int main()
     {
         laneTests (sr);
         overlapTest (sr);
+        duckClickTest (sr);
         timbreTests (sr);
         filterTests (sr);
         movingFilterTests (sr);

@@ -2,7 +2,7 @@
 
 A mono bass synth plugin (VST3) for techno, built around a per-note pitch "whoop".
 
-**Status: early development, stage 4.** A sine with whoop, slide, a 16-step lane, ratchets, a beat-synced kick duck, a timbre section, a resonant filter and two LFOs.
+**Status: early development, stage 5.** A mono bass with whoop, slide, a 16-step lane, ratchets, a beat-synced kick duck, a timbre section with a bitcrusher, a resonant filter, two LFOs and presets.
 Parameters may still change, so bounce to audio anything you want to keep.
 
 ## Install on a Mac (Apple Silicon, macOS 13 or later)
@@ -33,39 +33,54 @@ To update, quit Live first, replace the file, then repeat step 3.
 
 ### Kick duck
 
-- Dips on every beat while the host is playing, starting 4 ms early. No sidechain needed.
+- Dips on every beat while the host is playing. The way down is a smooth 12 ms curve that finishes as the kick lands. No sidechain needed.
 
 - **Duck Highs**, **Duck Corner** and **Duck Noise** need Timbre On. Then Duck Depth acts below the corner, Duck Highs above it, and Duck Noise on the noise alone. With the timbre section off, Duck Depth acts on the whole sine.
 
 ### Timbre
 
-- **Timbre On** switches the whole section, including harmonics, FM, sizzle and noise. Off leaves the pure sine.
+- **Timbre On** switches the whole section, including harmonics, FM, the filter, crush and noise. Off leaves the pure sine.
 - **Drive Follow** makes the drive fall with the envelope, so tails clean up. **Clean Sine** mixes the undriven sine back in.
 - The harmonics are exact multiples of the note, so they stay in tune. FM uses whole-number ratios for the same reason.
 - **Noise Mode:** *Burst* plays with each note. *Bed* runs constantly while the host plays, for pumping with Duck Noise.
 - These controls stay usable while dimmed, so a sound can be set up before switching it on.
-- Drive, fold, FM and sizzle run at 4x the project's sample rate.
+- Drive, fold, FM and crush run at 4x the project's sample rate.
+
+### Crush
+
+- A bitcrushed layer on top of the bass. It skips Tone and the filter, so a low, filtered bass stays clean underneath.
+- It crushes the sine and the harmonic mixer, before the drive.
+- **Rate** is in steps per cycle of the note, not in Hz. That keeps the grit in key on every note.
+- **Duck Highs** ducks it.
 
 ### Filter
 
 - Sits after the drive and needs Timbre On. **Filter Mode** is *Off* by default, which bypasses it completely.
-- *Low* is 24 dB per octave. *Band* and *Notch* are 12. It shapes the bass, not the sizzle or noise.
+- *Low* is 24 dB per octave. *Band* and *Notch* are 12. It shapes the bass, not the crush or noise.
 - **Tone** still acts as a low-pass before it, so raise Tone to hear the filter open up.
 - **Resonance** peaks at about 7 dB. Its maximum falls when the cutoff goes below 200 Hz, so low notes do not turn woofy, and *Low* gets quieter in the lows as resonance rises.
 - **Key Track** sets the cutoff to **Track Harmonic** times the note's pitch, so the peak rings in key and follows slides and whoops.
 
 ### LFOs
 
-- Each has one target: Tone, Cutoff, Resonance, Drive, Fold, Sizzle, Noise, Duck (depth) or Whoop (depth). All but the last two need Timbre On.
+- Each has one target: Tone, Cutoff, Resonance, Drive, Fold, Crush, Noise, Duck (depth) or Whoop (depth). All but the last two need Timbre On.
 - The knob is the centre of the movement, and a teal arc shows its range. Negative depth flips it.
 - At 100% depth, Tone and Cutoff move 3 octaves each way, Drive and Duck 18 dB, Whoop 12 semitones, and the rest their full range.
 - Movement comes from the song position, so a given bar always sounds the same. *Random* repeats every 4 bars (every 16 at the 4-bar rate). While the host is stopped, the LFOs run on at its tempo.
 - *Saw* falls from its peak. Use negative depth for a rise.
 - Whoop depth is read when a note starts.
 
+### Presets and window
+
+- Click the preset name for the menu, or use the arrows. An asterisk means the sound has been changed since it was loaded.
+- Presets hold everything except **Tune**, including the step lane. Turn on *Keep my steps* to change sounds without losing your steps.
+- Your own presets are files in `~/Library/Audio/Presets/modularentity/Basslayer` on a Mac.
+- In the step lane, click for the next value, drag to paint along a row, and right-click to clear a cell.
+- Double-click a knob to reset it, or click its number to type a value. Drag the bottom right corner to resize.
+
 ## Next
 
-A proper interface and presets.
+The internal sequencer: A/B bars, swing and mutate.
 
 ## Build it yourself
 

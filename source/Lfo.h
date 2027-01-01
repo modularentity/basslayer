@@ -12,7 +12,7 @@ namespace basslayer
 {
 
 // Saved in Live sets by position: never reorder or add to these lists.
-enum class LfoTarget { off = 0, tone, cutoff, resonance, drive, fold, sizzle, noise, duck, whoop };
+enum class LfoTarget { off = 0, tone, cutoff, resonance, drive, fold, crush, noise, duck, whoop };
 enum class LfoShape  { sine = 0, triangle, saw, square, random };
 
 // 1/16, 1/8 triplet, 1/8, 3/16, 1/4, 3/8, 1/2, 1 bar, 2 bars, 4 bars
@@ -85,7 +85,7 @@ inline double modulated (LfoTarget target, double base, double amount)
         case LfoTarget::cutoff:    return std::clamp (base * std::exp2 (3.0 * amount), 40.0, 12000.0);
         case LfoTarget::resonance:
         case LfoTarget::fold:
-        case LfoTarget::sizzle:
+        case LfoTarget::crush:
         case LfoTarget::noise:     return std::clamp (base + amount, 0.0, 1.0);
         case LfoTarget::drive:
         case LfoTarget::duck:      return std::clamp (base + 18.0 * amount, 0.0, 36.0);

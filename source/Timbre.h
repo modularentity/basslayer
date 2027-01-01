@@ -43,10 +43,11 @@ struct TimbreParams
     float fmDecayMs    = 90.0f;
     float fmSustain    = 0.25f;
 
-    float sizzle        = 0.0f;
-    float sizzleHz      = 3500.0f;
-    float sizzleDecayMs = 40.0f;
-    float sizzleSweep   = 0.0f;    // octaves
+    float crush        = 0.0f;
+    float crushBits    = 3.0f;
+    int   crushRate    = 16;       // steps per cycle of the note, so the grit stays in key
+    float crushLowHz   = 400.0f;
+    float crushHighHz  = 6000.0f;
 
     float noise        = 0.0f;
     NoiseType noiseType = NoiseType::white;
@@ -305,6 +306,15 @@ public:
            + now[3] * ((16.0 * x2 - 20.0) * x2 + 5.0) * x;
 
         return v * now[10] + now[11] * sine;
+    }
+
+    // What the bitcrusher works on: the sine and the harmonic mixer, without the drive. A heavily driven wave is
+    // nearly square already, and crushing a square changes nothing.
+    double crushSource (double x) const
+    {
+        const auto x2 = x * x;
+        return (x + now[0] * (2.0 * x2 - 1.0) + now[1] * (4.0 * x2 - 3.0) * x + now[2] * ((8.0 * x2 - 8.0) * x2 + 1.0)
+                  + now[3] * ((16.0 * x2 - 20.0) * x2 + 5.0) * x) * now[10];
     }
 
 private:

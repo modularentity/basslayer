@@ -1,6 +1,7 @@
 // Tests the real plugin class with a pretend host: transport, step lane, saved state.
 // PluginTests --snapshot file.png saves a picture of the interface instead.
 #include "../source/PluginEditor.h"
+#include "../source/Presets.h"
 #include <iostream>
 
 static int failures = 0;
@@ -74,18 +75,16 @@ int main (int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI gui;
     BasslayerProcessor p;
 
-    if (argc == 3 && juce::String (argv[1]) == "--snapshot")
+    // --snapshot file.png [preset number]
+    if (argc >= 3 && juce::String (argv[1]) == "--snapshot")
     {
-        set (p, "laneOn", 1); set (p, "duckOn", 1);
-        p.setStep (3, { 2, false, false, 1 }); p.setStep (6, { 1, true, false, 1 });
-        p.setStep (7, { 0, false, true, 1 });  p.setStep (11, { 0, false, false, 3 }); p.setStep (15, { 2, false, true, 4 });
-        if (juce::File (argv[2]).getFileName().contains ("on")) { set (p, "timbreOn", 1); set (p, "filterMode", 1); set (p, "filterCut", 600); set (p, "filterRes", 45); set (p, "lfo1Target", 2); set (p, "lfo1Depth", 40); set (p, "lfo2Target", 9); set (p, "lfo2Shape", 4); set (p, "tone", 6000); }
+        if (argc == 4) p.loadFactoryPreset (juce::String (argv[3]).getIntValue());
         play (p, {}, 6.2, true, 512);
         std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
         juce::File file (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
         file.deleteFile();
         juce::FileOutputStream stream (file);
-        juce::PNGImageFormat().writeImageToStream (editor->createComponentSnapshot (editor->getLocalBounds()), stream);
+        juce::PNGImageFormat().writeImageToStream (editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.5f), stream);
         return 0;
     }
 
@@ -111,7 +110,7 @@ int main (int argc, char** argv)
     check (difference (full, play (p, notes, 16, true, 512, 7)) < 1e-4, "same result in bar 8", difference (full, play (p, notes, 16, true, 512, 7)));
 
     set (p, "timbreOn", 1);
-    set (p, "sizzle", 40.0f);
+    set (p, "crush", 60.0f);
     set (p, "noiseLevel", 40.0f);
     const auto withTimbre = play (p, notes, 16, true, 512);
     check (difference (full, withTimbre) > 0.1, "the timbre section changes the sound", difference (full, withTimbre));
@@ -140,6 +139,69 @@ int main (int argc, char** argv)
     for (int i = 0; i < 16; ++i) same = same && q.getStep (i) == p.getStep (i);
     check (same, "steps are recalled", same);
     check (identical (difference (moving, play (q, notes, 16, true, 512))), "a recalled plugin sounds identical", difference (moving, play (q, notes, 16, true, 512)));
+
+    // Factory presets: every name, setting and step must be real, and every sound safe and audible
+    for (size_t i = 0; i < getFactoryPresets().size(); ++i)
+    {
+        const auto& preset = getFactoryPresets()[i];
+        BasslayerProcessor f;
+        f.loadFactoryPreset ((int) i);
+
+        for (auto& pair : juce::StringArray::fromTokens (preset.values, ";", ""))
+        {
+            const auto* param = f.state.getParameter (pair.upToFirstOccurrenceOf ("=", false, false));
+            const auto wanted = pair.fromFirstOccurrenceOf ("=", false, false).getFloatValue();
+            if (param == nullptr || std::abs (param->convertFrom0to1 (param->getValue()) - wanted) > 0.06f + 0.001f * std::abs (wanted))
+                check (false, juce::String (preset.name) + " setting " + pair, wanted);
+        }
+
+        std::vector<Note> line;
+        for (int k = 0; k < 32; ++k) { line.push_back ({ (double) k, 33 + (k % 8 == 7 ? 3 : 0), k % 4 == 2 ? 120 : k % 4 == 0 ? 70 : 90 }); line.push_back ({ k + 0.9, 33 + (k % 8 == 7 ? 3 : 0), 0 }); }
+        const auto x = play (f, line, 32, true, 512);
+        double top = 0, energy = 0;
+        for (auto v : x) { top = juce::jmax (top, (double) std::abs (v)); energy += v * v; }
+        const auto rms = 10 * std::log10 (energy / (double) x.size());
+        check (top > 0.1 && top < 1.0 && ! f.isPresetEdited() && f.getPresetName() == preset.name,
+               juce::String (preset.name) + ": peak " + juce::String (20 * std::log10 (top), 1) + " dB, average dB", rms);
+    }
+
+    // User presets: save, change, reload. Tune and, on request, the steps are left alone.
+    {
+        BasslayerProcessor u;
+        u.presetFolder = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("basslayer-test", "");
+        u.loadFactoryPreset (4);
+        set (u, "drive", 21.0f);
+        set (u, "tune", -9.5f);
+        check (u.isPresetEdited(), "changing a knob marks the preset as edited", 1);
+        check (u.saveUserPreset ("My: whaap/1"), "a name with awkward characters saves", 1);
+        check (! u.isPresetEdited() && u.getUserPresets().size() == 1, "saving clears the mark", u.getUserPresets().size());
+        const auto before = play (u, notes, 16, true, 512);
+        const auto file = u.getUserPresets()[0];
+        u.loadFactoryPreset (0);
+        check (std::abs (u.state.getRawParameterValue ("tune")->load() + 9.5f) < 0.01f, "presets leave Tune alone", u.state.getRawParameterValue ("tune")->load());
+        const auto reloaded = u.loadUserPreset (file);
+        const auto change = difference (before, play (u, notes, 16, true, 512));
+        check (reloaded && change < 1.0e-4, "a reloaded preset sounds the same", change);
+        u.setKeepSteps (true);
+        u.loadFactoryPreset (0);
+        check (u.getStep (1).whoop == 1, "keep steps works", u.getStep (1).whoop);
+
+        juce::MemoryBlock set1;
+        u.getStateInformation (set1);
+        BasslayerProcessor w;
+        w.setStateInformation (set1.getData(), (int) set1.getSize());
+        check (w.getPresetName() == "Plain Sine" && w.getKeepSteps() && w.isPresetEdited() == u.isPresetEdited(), "preset name and options are saved in the set", 1);
+        u.presetFolder.deleteRecursively();
+
+        // The window opens at full size the first time, then at the size it was left
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> first (u.createEditor());
+            check (first->getWidth() == BasslayerPanel::designWidth, "window opens at full size", first->getWidth());
+            first->setSize (1400, 935);
+        }
+        std::unique_ptr<juce::AudioProcessorEditor> second (u.createEditor());
+        check (std::abs (second->getWidth() - 1400) < 2, "window size is remembered", second->getWidth());
+    }
 
     // State from version 0.1: no steps and none of the new parameters. Loading it must also clear what was there.
     juce::XmlElement old ("Basslayer");
