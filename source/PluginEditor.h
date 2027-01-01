@@ -70,11 +70,30 @@ private:
     BasslayerProcessor& owner;
 };
 
+// Two cycles of the sound, drawn by the sound engine. While a control moves, the shape it started from stays
+// behind as a ghost, so the change is easy to see.
+class WaveDisplay final : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
+{
+public:
+    explicit WaveDisplay (BasslayerProcessor&);
+    void paint (juce::Graphics&) override;
+
+private:
+    void timerCallback() override;
+
+    BasslayerProcessor& owner;
+    std::vector<float> settings, wave, ghost;
+    juce::uint32 lastChange = 0;
+    bool showingGhost = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WaveDisplay)
+};
+
 // The whole interface at its design size. The window scales it.
 class BasslayerPanel final : public juce::Component, private juce::Timer
 {
 public:
-    static constexpr int designWidth = 1120, designHeight = 748;
+    static constexpr int designWidth = 1240, designHeight = 748;
 
     explicit BasslayerPanel (BasslayerProcessor&);
     ~BasslayerPanel() override;
@@ -121,6 +140,7 @@ private:
     std::vector<std::unique_ptr<Control>> controls;
     StepLane lane;
     DuckDisplay duck;
+    WaveDisplay wave;
     juce::TextButton presetButton, previousButton { "<" }, nextButton { ">" }, saveButton { "Save" }, cancelButton { "Cancel" }, clearButton { "Clear" };
     juce::ToggleButton keepSteps { "Keep my steps when changing preset" };
     juce::TextEditor nameEditor;

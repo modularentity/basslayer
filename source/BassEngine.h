@@ -419,8 +419,9 @@ public:
 
     void reset()
     {
-        for (auto* f : { &subCut1, &subCut2, &tone1, &tone2, &shelf, &crushLow1, &crushLow2, &crushHigh1, &crushHigh2, &noiseHigh, &noiseLow }) f->reset();
+        for (auto* f : { &subCut1, &subCut2, &tone1, &tone2, &toneGentle, &shelf, &crushLow1, &crushLow2, &crushHigh1, &crushHigh2, &noiseHigh, &noiseLow }) f->reset();
         filter.reset();
+        brightener.reset();
         bodyDown.reset();
         crushDown.reset();
         noise.reset (sr);
@@ -433,6 +434,9 @@ public:
     // Called every few samples. Everything set here glides, so automation does not step.
     void update (const TimbreParams& p, bool playing, double noteHz)
     {
+        pitch = noteHz;
+        brightOctaves = std::log2 (p.brightHz);
+        gentleTarget = p.gentleTone ? 1.0 : 0.0;
         const auto cutoff = p.keyTrack ? p.trackHarmonic * noteHz : (double) p.cutoffHz;
         cutoffOctaves = std::log2 (modulated (LfoTarget::cutoff, cutoff, p.cutoffShift));
         shaper.setTarget (p);
@@ -452,6 +456,7 @@ public:
         {
             fresh = false;
             shaper.snap();
+            gentle = gentleTarget;
             live = liveTarget;
             toneNow = toneTarget; cornerNow = cornerTarget; crushLowNow = crushLowTarget; crushHighNow = crushHighTarget;
             noiseHighNow = noiseHighTarget; noiseLowNow = noiseLowTarget;
@@ -500,16 +505,25 @@ public:
         const auto highGain = 1.0 - (1.0 - std::pow (10.0, -t.duckHighDb / 20.0)) * duck;
         const auto noiseGain = 1.0 - (1.0 - std::pow (10.0, -t.noiseDuckDb / 20.0)) * duck;
 
-        auto body = tone2.process (tone1.process (subCut2.process (subCut1.process (bodyDown.process (in.body)))));
+        const auto raw = subCut2.process (subCut1.process (bodyDown.process (in.body)));
+        auto body = 0.0;
+
+        // Tone: one slope or the other, crossfaded when switched
+        gentle += (gentleTarget - gentle) * glideCoef;
+        if (std::abs (gentleTarget - gentle) < 1.0e-5) gentle = gentleTarget;
+
+        if (gentle < 1.0) body += (1.0 - gentle) * tone2.process (tone1.process (raw));
+        if (gentle > 0.0) body += gentle * toneGentle.process (raw);
 
         if (! filter.skip (t.filterMode))
             body = filter.process (body, t.filterMode, cutoffOctaves, t.resonance, glideCoef, sr);
 
         const auto crush = crushHigh2.process (crushHigh1.process (crushLow2.process (crushLow1.process (crushDown.process (in.crush)))));
+        const auto added = brightener.process (body + crush, t.bright, brightOctaves, pitch, glideCoef, sr);
         const auto hiss = in.noise * live.noiseGain + bed;
         const auto noiseIn = hiss > 1.0e-7 ? noise.next (t.noiseType) * hiss : 0.0;
 
-        return (shelf.process (body) + crush) * highGain + noiseLow.process (noiseHigh.process (noiseIn)) * noiseGain;
+        return (shelf.process (body) + crush + added) * highGain + noiseLow.process (noiseHigh.process (noiseIn)) * noiseGain;
     }
 
 private:
@@ -535,6 +549,7 @@ private:
     {
         tone1.setLowPass (std::exp2 (toneNow), sr);
         tone2.setLowPass (std::exp2 (toneNow), sr);
+        toneGentle.setLowPass (std::exp2 (toneNow), sr, 0.5);
     }
 
     void setCrushFilters()
@@ -550,8 +565,10 @@ private:
     Noise noise;
     Decimator bodyDown, crushDown;
     ResonantFilter filter;
+    Brightener brightener;
+    double pitch = 55.0, brightOctaves = 11.0, gentle = 0.0, gentleTarget = 0.0;
     double cutoffOctaves = 13.5;
-    Filter subCut1, subCut2, tone1, tone2, shelf, crushLow1, crushLow2, crushHigh1, crushHigh2, noiseHigh, noiseLow;
+    Filter subCut1, subCut2, tone1, tone2, toneGentle, shelf, crushLow1, crushLow2, crushHigh1, crushHigh2, noiseHigh, noiseLow;
 
     double sr = 48000.0, glideCoef = 1.0, fadeCoef = 1.0;
     double toneNow = 0.0, toneTarget = 0.0, cornerNow = 0.0, cornerTarget = 0.0, crushLowNow = 0.0, crushLowTarget = 0.0,

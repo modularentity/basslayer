@@ -36,6 +36,7 @@ struct TimbreParams
     float follow       = 0.6f;     // how far the drive falls with the envelope
     float clean        = 0.35f;
     float toneHz       = 1800.0f;
+    bool  gentleTone   = false;    // 12 dB per octave with no overshoot, instead of 24
     std::array<float, 4> harmonics { 0.0f, 0.0f, 0.0f, 0.0f }; // 2nd to 5th
 
     float fmAmount     = 0.0f;
@@ -48,6 +49,9 @@ struct TimbreParams
     int   crushRate    = 16;       // steps per cycle of the note, so the grit stays in key
     float crushLowHz   = 400.0f;
     float crushHighHz  = 6000.0f;
+
+    float bright       = 0.0f;
+    float brightHz     = 2500.0f;
 
     float noise        = 0.0f;
     NoiseType noiseType = NoiseType::white;
@@ -76,6 +80,14 @@ public:
 
     void setLowPass (double hz, double sr, double q = 0.70710678118654752) { k = 1.0 / q; setCoefs (hz, sr, 1.0); m0 = 0.0; m1 = 0.0; m2 = 1.0; }
     void setHighPass (double hz, double sr) { setCoefs (hz, sr, 1.0); m0 = 1.0; m1 = -k; m2 = -1.0; }
+
+    void setHighShelf (double hz, double sr, double gainDb)
+    {
+        const auto a = std::pow (10.0, gainDb / 40.0);
+        k = 1.4142135623730951;
+        setCoefs (hz, sr, std::sqrt (a));
+        m0 = a * a; m1 = k * (1.0 - a) * a; m2 = 1.0 - a * a;
+    }
 
     void setLowShelf (double hz, double sr, double gainDb)
     {
@@ -114,29 +126,43 @@ class Decimator
 public:
     void reset() { state = {}; }
 
+    // One host-rate sample in, four out: the same filter, used to fill in between samples
+    std::array<double, oversampling> expand (double x)
+    {
+        std::array<double, oversampling> out {};
+
+        for (size_t i = 0; i < out.size(); ++i)
+            out[i] = step (i == 0 ? x * oversampling : 0.0);
+
+        return out;
+    }
+
     double process (const std::array<double, oversampling>& in)
     {
         double y = 0.0;
 
         for (auto x : in)
-        {
-            y = x;
-
-            for (size_t s = 0; s < sections.size(); ++s)
-            {
-                const auto& c = sections[s];
-                auto& z = state[s];
-                const auto out = c[0] * y + z[0];
-                z[0] = c[1] * y - c[3] * out + z[1];
-                z[1] = c[2] * y - c[4] * out;
-                y = out;
-            }
-        }
+            y = step (x);
 
         return y;
     }
 
 private:
+    double step (double y)
+    {
+        for (size_t s = 0; s < sections.size(); ++s)
+        {
+            const auto& c = sections[s];
+            auto& z = state[s];
+            const auto out = c[0] * y + z[0];
+            z[0] = c[1] * y - c[3] * out + z[1];
+            z[1] = c[2] * y - c[4] * out;
+            y = out;
+        }
+
+        return y;
+    }
+
     static constexpr std::array<std::array<double, 5>, 4> sections { {
         { 0.0006619592268399111, 0.000866063007769484, 0.0006619592268399111, -1.46769471634756, 0.5564396057989268 },
         { 1.0, -0.4320479106216048, 1.0, -1.464213348645141, 0.6701565779522528 },
@@ -257,6 +283,80 @@ private:
     double octavesNow = 13.0, resonanceNow = 0.0, lowGain = 1.0, bandGain = 1.0;
     double dry = 1.0, low = 0.0, band = 0.0, notch = 0.0;
     bool wasLow = true, dirty = true, fresh = true, resting = false;
+};
+
+// Adds highs at the end of the chain. A high shelf alone has nothing to lift in a low, filtered bass, so this first
+// makes new harmonics by clipping the sound very hard, keeps only their top end, then lifts everything up there.
+//
+// The clipping works on the sound divided by its own level and is scaled back afterwards, so quiet notes get
+// the same brightness as loud ones. It leans slightly to one side, which gives even as well as odd harmonics.
+class Brightener
+{
+public:
+    void reset()
+    {
+        for (auto* f : { &cut1, &cut2, &shelf }) f->reset();
+        up.reset();
+        down.reset();
+        level = amountNow = 0.0;
+        octavesNow = -1.0;
+    }
+
+    // Returns only what is added to the sound. octaves is log2 of the start frequency.
+    double process (double x, double amount, double octaves, double noteHz, double coef, double sr)
+    {
+        if (amount <= 0.0 && amountNow < 1.0e-5)
+        {
+            if (amountNow > 0.0 || level > 0.0)
+                reset();
+
+            return 0.0;
+        }
+
+        const auto before = amountNow;
+        amountNow += (amount - amountNow) * coef;
+
+        if (octavesNow < 0.0)
+            octavesNow = octaves;
+
+        const auto moved = std::abs (octaves - octavesNow) > 1.0e-6;
+        octavesNow += (octaves - octavesNow) * coef;
+
+        if (moved || std::abs (amountNow - before) > 1.0e-7)
+        {
+            const auto hz = std::exp2 (octavesNow);
+            cut1.setHighPass (hz, sr);
+            cut2.setHighPass (hz, sr);
+            shelf.setHighShelf (hz, sr, 12.0 * amountNow);
+        }
+
+        // The level of the last cycle or so
+        level = std::max (std::abs (x), level * std::exp (-1.0 / (0.03 * sr)));
+
+        // Steeper edges for low notes, so every note reaches about the same height
+        const auto hardness = std::clamp (200.0 * 55.0 / std::max (20.0, noteHz), 20.0, 400.0);
+        auto fine = up.expand (x);
+
+        for (auto& v : fine)
+            v = std::tanh (hardness * (v / (level + 0.003) + 0.2)) * level;
+
+        const auto added = cut2.process (cut1.process (down.process (fine))) * 0.6 * amountNow * amountNow;
+        const auto extra = shelf.process (x + added) - x;
+
+        // The new highs are short spikes. Round off any that would stand far above the bass itself.
+        const auto ceiling = 1.2 * level + 1.0e-9, knee = 0.5 * ceiling;
+        const auto size = std::abs (extra);
+
+        if (size <= knee)
+            return extra;
+
+        return std::copysign (knee + (ceiling - knee) * std::tanh ((size - knee) / (ceiling - knee)), extra);
+    }
+
+private:
+    Filter cut1, cut2, shelf;
+    Decimator up, down;
+    double level = 0.0, amountNow = 0.0, octavesNow = -1.0;
 };
 
 // Drive, asymmetry, fold and the harmonic mixer as one curve. The values glide, so automation is smooth.

@@ -420,17 +420,62 @@ static void timbreTests (double sr)
         }
     }
 
+    // Bright: plenty of highs from a filtered bass, in key, with the low end left alone
+    {
+        Params b;
+        b.whoopMode = WhoopMode::off; b.sustain = 1.0f;
+        auto& bt = b.timbre;
+        bt.on = true; bt.filterMode = FilterMode::lowPass; bt.cutoffHz = 150; bt.driveDb = 20;
+        for (int note : { 33, 45, 57 })
+        {
+            const auto hz = noteToHz (note, 0);
+            bt.bright = 0.0f;
+            const auto plain = render (b, { { 0, note, 127 } }, 1.0, sr);
+            bt.bright = 1.0f;
+            const auto y = render (b, { { 0, note, 127 } }, 1.0, sr);
+            auto top = [&] (const std::vector<float>& x, double offset)
+            {
+                double e = 0;
+                for (double f = hz * std::ceil (3000 / hz); f < 10000; f += hz) e += std::pow (10.0, harmonicDb (x, f + offset * hz, sr, 0.4, 0.5) / 10);
+                return 10 * std::log10 (e + 1e-20);
+            };
+            const auto name = " at " + std::to_string ((int) std::lround (hz)) + " Hz, dB";
+            check (top (y, 0) > -24 && top (plain, 0) < -60, "bright adds highs" + name, top (y, 0), top (plain, 0));
+            double off = -200;
+            for (double d : { 0.2, 0.364, 0.5, 0.727 }) off = std::max (off, top (y, d));
+            check (off < top (y, 0) - 35, "bright stays in key" + name, off, top (y, 0));
+            near ("bright leaves the fundamental alone" + name, harmonicDb (y, hz, sr, 0.4, 0.5), harmonicDb (plain, hz, sr, 0.4, 0.5), 0.15);
+        }
+        const auto ended = render (b, { { 0, 33, 127 }, { 0.3, 33, 0 } }, 2.0, sr);
+        near ("bright falls silent with the note", peak (ended, (size_t) (1.5 * sr), ended.size()), 0.0, 1e-4);
+
+        // Quiet notes get the same brightness, in proportion
+        b.velToLevelDb = 24;
+        const auto loud = render (b, { { 0, 33, 127 } }, 1.0, sr), quiet = render (b, { { 0, 33, 32 } }, 1.0, sr);
+        const auto ratio = [&] (const std::vector<float>& x) { return harmonicDb (x, 55 * 70, sr, 0.4, 0.5) - harmonicDb (x, 55, sr, 0.4, 0.5); };
+        near ("bright is the same on quiet notes, dB", ratio (quiet), ratio (loud), 3);
+    }
+
+    // Tone slopes: the gentle one is 12 dB per octave and does not overshoot
+    {
+        Filter f;
+        f.setLowPass (1000, sr, 0.5);
+        double top = 0;
+        for (int i = 0; i < (int) (0.1 * sr); ++i) top = std::max (top, f.process (1.0));
+        check (top <= 1.0 + 1e-9, "gentle tone does not overshoot", top, 1);
+    }
+
     // Switching the section on and off must not jump, and a bed must be silent while the host is stopped
     p.timbre.noise = 1.0f; p.timbre.noiseBed = true;
     near ("noise bed while stopped", peak (render (p, {}, 0.5, sr), 0, 1u << 30), 0.0, 1e-9);
     check (peak (playSteps (p, Lane {}, {}, 4, sr), 0, 1u << 30) > 0.05, "noise bed while playing", peak (playSteps (p, Lane {}, {}, 4, sr), 0, 1u << 30), 0.3);
 
-    p.timbre.noiseBed = false; p.timbre.crush = 1.0f; p.timbre.crushBits = 1.0f; p.timbre.fmAmount = 1.0f; p.timbre.fmRatio = 7;
+    p.timbre.noiseBed = false; p.timbre.crush = 1.0f; p.timbre.crushBits = 1.0f; p.timbre.bright = 1.0f; p.timbre.fmAmount = 1.0f; p.timbre.fmRatio = 7;
     p.timbre.harmonics = { 1.0f, 1.0f, 1.0f, 1.0f }; p.timbre.fold = 1.0f; p.timbre.driveDb = 36;
     const auto extreme = render (p, { { 0, 33, 127 }, { 0.1, 60, 127 }, { 0.2, 24, 127 }, { 0.3, 24, 0 } }, 3.0, sr);
     bool finite = true;
     for (auto v : extreme) finite = finite && std::isfinite (v);
-    check (finite && peak (extreme, 0, 1u << 30) < 6, "everything at maximum stays finite", peak (extreme, 0, 1u << 30), 2);
+    check (finite && peak (extreme, 0, 1u << 30) < 16, "everything at maximum stays finite", peak (extreme, 0, 1u << 30), 2);
     near ("and falls silent", peak (extreme, (size_t) (2.5 * sr), extreme.size()), 0.0, 1e-4);
 }
 

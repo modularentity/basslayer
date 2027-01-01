@@ -1,12 +1,13 @@
 #include "PluginEditor.h"
 #include "Presets.h"
+#include "WaveShape.h"
 
 namespace colours
 {
 const juce::Colour background { 0xff141518 }, card { 0xff1e2025 }, well { 0xff2b2e35 }, outline { 0xff3a3e47 },
                    text { 0xffe8e8ea }, quiet { 0xff9a9da6 },
                    orange { 0xffff8a3d }, purple { 0xffd07aff }, yellow { 0xffffd25a }, pink { 0xffff7aa8 },
-                   blue { 0xff62a8ff }, red { 0xffff6b5e }, grey { 0xffb4b9c8 }, green { 0xff8fdc6a }, teal { 0xff3fd7c0 };
+                   blue { 0xff62a8ff }, red { 0xffff6b5e }, grey { 0xffb4b9c8 }, green { 0xff8fdc6a }, cyan { 0xff9fe8ff }, teal { 0xff3fd7c0 };
 }
 
 namespace
@@ -439,7 +440,93 @@ void DuckDisplay::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-BasslayerPanel::BasslayerPanel (BasslayerProcessor& p) : owner (p), lane (p), duck (p)
+WaveDisplay::WaveDisplay (BasslayerProcessor& p) : owner (p)
+{
+    setTooltip ("Two cycles of the sound as a note strikes. The faint line is the shape before your last change.");
+    timerCallback();
+    startTimerHz (20);
+}
+
+void WaveDisplay::timerCallback()
+{
+    // Everything that shapes the wave. Anything else can move without drawing it again.
+    const auto p = owner.readParams();
+    const auto& t = p.timbre;
+    const std::vector<float> now { (float) owner.getLastNote(), (float) t.on, t.driveDb, t.asymmetry, t.fold, t.follow, t.clean, t.toneHz,
+                                   (float) t.gentleTone, t.harmonics[0], t.harmonics[1], t.harmonics[2], t.harmonics[3], t.fmAmount,
+                                   (float) t.fmRatio, t.crush, t.crushBits, (float) t.crushRate, t.crushLowHz, t.crushHighHz, t.bright,
+                                   t.brightHz, (float) t.filterMode, t.cutoffHz, t.resonance, (float) t.keyTrack, t.trackHarmonic };
+    const auto time = juce::Time::getMillisecondCounter();
+    constexpr juce::uint32 ghostMs = 1500;
+
+    if (now != settings)
+    {
+        // A new note redraws the wave, but only a change of sound leaves a ghost
+        const auto sameNote = ! settings.empty() && std::abs (settings[0] - now[0]) < 0.5f;
+
+        if (! showingGhost && sameNote)
+        {
+            ghost = wave;
+            showingGhost = true;
+        }
+
+        if (! sameNote)
+            showingGhost = false;
+
+        settings = now;
+        lastChange = time;
+        wave = basslayer::renderWaveShape (p, owner.getLastNote());
+        repaint();
+    }
+    else if (showingGhost && time - lastChange > ghostMs)
+    {
+        showingGhost = false;
+        repaint();
+    }
+}
+
+void WaveDisplay::paint (juce::Graphics& g)
+{
+    const auto area = getLocalBounds().toFloat();
+    g.setColour (colours::well.withAlpha (0.6f));
+    g.fillRoundedRectangle (area, 5.0f);
+
+    const auto plot = area.reduced (5.0f, 7.0f);
+    g.setColour (colours::outline);
+    g.fillRect (plot.withHeight (1.0f).withCentre (plot.getCentre()));
+    g.fillRect (plot.withWidth (1.0f).withCentre (plot.getCentre()));
+
+    // Scaled to fill the height, because this is about shape, not level
+    const auto line = [&plot] (const std::vector<float>& x)
+    {
+        juce::Path path;
+        float top = 1.0e-4f;
+
+        for (auto v : x)
+            top = juce::jmax (top, std::abs (v));
+
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            const juce::Point<float> point (plot.getX() + plot.getWidth() * (float) i / (float) juce::jmax<size_t> (1, x.size() - 1),
+                                            plot.getCentreY() - 0.5f * plot.getHeight() * x[i] / top);
+            if (i == 0) path.startNewSubPath (point); else path.lineTo (point);
+        }
+
+        return path;
+    };
+
+    if (showingGhost)
+    {
+        g.setColour (colours::quiet.withAlpha (0.55f));
+        g.strokePath (line (ghost), juce::PathStrokeType (1.3f));
+    }
+
+    g.setColour (colours::orange);
+    g.strokePath (line (wave), juce::PathStrokeType (1.8f, juce::PathStrokeType::curved));
+}
+
+//==============================================================================
+BasslayerPanel::BasslayerPanel (BasslayerProcessor& p) : owner (p), lane (p), duck (p), wave (p)
 {
     using namespace colours;
     setLookAndFeel (&look);
@@ -453,12 +540,12 @@ BasslayerPanel::BasslayerPanel (BasslayerProcessor& p) : owner (p), lane (p), du
     addChildComponent (nameEditor);
     addChildComponent (cancelButton);
 
-    previousButton.setBounds (348, 9, 28, 28);
-    presetButton.setBounds (380, 9, 300, 28);
-    nextButton.setBounds (684, 9, 28, 28);
-    saveButton.setBounds (720, 9, 64, 28);
-    cancelButton.setBounds (788, 9, 70, 28);
-    nameEditor.setBounds (380, 9, 300, 28);
+    previousButton.setBounds (408, 9, 28, 28);
+    presetButton.setBounds (440, 9, 300, 28);
+    nextButton.setBounds (744, 9, 28, 28);
+    saveButton.setBounds (780, 9, 64, 28);
+    cancelButton.setBounds (848, 9, 70, 28);
+    nameEditor.setBounds (440, 9, 300, 28);
     nameEditor.setFont (juce::FontOptions (14.0f));
     nameEditor.setIndents (8, 5);
     previousButton.setTitle ("Previous preset");
@@ -478,7 +565,7 @@ BasslayerPanel::BasslayerPanel (BasslayerProcessor& p) : owner (p), lane (p), du
     addSwitch ({ margin + 10, laneTop + 5, 130, 22 }, "laneOn", "Step lane", orange, "Each note takes the settings of its nearest step. Works while Live is playing.");
     controls.back()->toggle->getProperties().set ("heading", true);
     addAndMakeVisible (keepSteps);
-    keepSteps.setBounds (760, laneTop + 5, 268, 22);
+    keepSteps.setBounds (designWidth - 360, laneTop + 5, 268, 22);
     keepSteps.setColour (juce::ToggleButton::tickColourId, orange);
     keepSteps.setToggleState (owner.getKeepSteps(), juce::dontSendNotification);
     keepSteps.onClick = [this] { owner.setKeepSteps (keepSteps.getToggleState()); };
@@ -537,25 +624,32 @@ BasslayerPanel::BasslayerPanel (BasslayerProcessor& p) : owner (p), lane (p), du
 
     // Row 2: harmonics
     y += cardH + gap;
-    row (13.4f, 3);
+    row (15.6f, 4);
     {
-        auto r = addCard ("Timbre", next (6.6f), orange, "timbreOn");
-        addKnob (split (r, 6), "drive", "Drive", orange, Size::large);
+        auto r = addCard ("Waveform", next (2.7f), orange);
+        addAndMakeVisible (wave);
+        wave.setBounds (r.reduced (5, 3));
+    }
+    {
+        const auto bounds = next (6.5f);
+        auto r = addCard ("Timbre", bounds, orange, "timbreOn");
+        addMenu ({ bounds.getRight() - 80, bounds.getY() + 4, 72, 20 }, "toneSlope", "Slope of Tone. 12 dB is softer and adds no ring of its own.");
+        addKnob (split (r, 6), "drive", "Drive", orange, Size::large, "Pushes the wave towards a square: odd harmonics only");
         addKnob (split (r, 5), "follow", "Follow", orange, Size::normal, "How far the drive falls as the note fades");
-        addKnob (split (r, 4), "asym", "Asymmetry", orange);
-        addKnob (split (r, 3), "fold", "Fold", orange);
-        addKnob (split (r, 2), "clean", "Clean sine", orange);
+        addKnob (split (r, 4), "asym", "Asymmetry", orange, Size::normal, "Makes the wave lopsided and a little saw-like, by adding even harmonics. Strongest at moderate drive.");
+        addKnob (split (r, 3), "fold", "Fold", orange, Size::normal, "Folds the peaks back on themselves, for a hollow, metallic edge");
+        addKnob (split (r, 2), "clean", "Clean sine", orange, Size::normal, "Fattens the fundamental, which also makes the sound less bright");
         addKnob (r, "tone", "Tone", orange, Size::large, "Low-pass before the filter. Raise it to hear the filter open.");
     }
     {
-        auto r = addCard ("Harmonics", next (2.8f), orange);
-        addKnob (split (r, 4), "h2", "2nd", orange, Size::bar);
+        auto r = addCard ("Harmonics", next (2.7f), orange);
+        addKnob (split (r, 4), "h2", "2nd", orange, Size::bar, "For a saw-like wave, keep Drive low and try 83, 55, 42 and 33%");
         addKnob (split (r, 3), "h3", "3rd", orange, Size::bar);
         addKnob (split (r, 2), "h4", "4th", orange, Size::bar);
         addKnob (r, "h5", "5th", orange, Size::bar);
     }
     {
-        auto r = addCard ("FM", next (4.0f), orange);
+        auto r = addCard ("FM", next (3.7f), orange);
         addKnob (split (r, 4), "fmAmt", "Amount", orange);
         addKnob (split (r, 3), "fmRatio", "Ratio", orange);
         addKnob (split (r, 2), "fmDecay", "Decay", orange);
@@ -564,7 +658,7 @@ BasslayerPanel::BasslayerPanel (BasslayerProcessor& p) : owner (p), lane (p), du
 
     // Row 3: filter and movement
     y += cardH + gap;
-    row (13.8f, 4);
+    row (16.2f, 5);
     {
         auto r = addCard ("Filter", next (4.4f), blue);
         auto left = r.removeFromLeft (r.getWidth() * 13 / 44).reduced (4, 0);
@@ -592,6 +686,11 @@ BasslayerPanel::BasslayerPanel (BasslayerProcessor& p) : owner (p), lane (p), du
         addKnob (split (r, 2), "crushLow", "Low cut", red);
         addKnob (r, "crushHigh", "High cut", red);
     }
+    {
+        auto r = addCard ("Bright", next (2.4f), cyan);
+        addKnob (split (r, 2), "bright", "Amount", cyan, Size::large, "Makes new highs and lifts them, after the filter and Crush. The low end is not touched.");
+        addKnob (r, "brightFrom", "From", cyan, Size::normal, "Where the brightness starts");
+    }
 
     // Row 4: noise and the kick
     y += cardH + gap;
@@ -613,7 +712,7 @@ BasslayerPanel::BasslayerPanel (BasslayerProcessor& p) : owner (p), lane (p), du
         addKnob (split (r, 6), "duckDepth", "Depth", green, Size::large);
         addKnob (split (r, 5), "duckHold", "Hold", green);
         addKnob (split (r, 4), "duckRel", "Recovery", green);
-        addKnob (split (r, 3), "duckHigh", "Highs", green, Size::normal, "Depth above the corner, including Crush");
+        addKnob (split (r, 3), "duckHigh", "Highs", green, Size::normal, "Depth above the corner, including Crush and Bright");
         addKnob (split (r, 2), "duckXover", "Corner", green, Size::normal, "Depth works below this, Highs above it");
         addKnob (r, "noiseDuck", "Noise", green);
     }
@@ -713,7 +812,8 @@ bool BasslayerPanel::isUseful (const juce::String& id) const
     if (any ({ "whoopMode", "whoopDir" }))  return ! on ("laneOn");
     if (id == "whoopThr")                   return ! on ("laneOn") && value ("whoopMode") > 1.5f;
     if (any ({ "slideTime", "ratGate", "ratFade" })) return on ("laneOn");
-    if (any ({ "drive", "follow", "asym", "fold", "clean", "tone", "h2", "h3", "h4", "h5", "fmAmt", "crush", "noiseLevel", "filterMode" })) return timbre;
+    if (any ({ "drive", "follow", "asym", "fold", "clean", "tone", "h2", "h3", "h4", "h5", "fmAmt", "crush", "noiseLevel", "filterMode", "toneSlope", "bright" })) return timbre;
+    if (id == "brightFrom")                 return timbre && value ("bright") > 0.0f;
     if (id.startsWith ("fm"))               return timbre && value ("fmAmt") > 0.0f;
     if (id.startsWith ("crush"))            return timbre && value ("crush") > 0.0f;
     if (id == "noiseDec")                   return timbre && value ("noiseLevel") > 0.0f && ! on ("noiseMode");

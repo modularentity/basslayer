@@ -138,6 +138,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     add ("crushLow", "Crush Low Cut", logRange (60.0f, 4000.0f), 400.0f, "Hz", 0);
     add ("crushHigh", "Crush High Cut", logRange (1000.0f, 16000.0f), 6000.0f, "Hz", 0);
 
+    since = 6;
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "toneSlope", since }, "Tone Slope",
+                                                              juce::StringArray { "24 dB", "12 dB" }, 0));
+    add ("bright", "Bright", { 0.0f, 100.0f, 0.1f }, 0.0f, "%", 0);
+    add ("brightFrom", "Bright From", logRange (1000.0f, 6000.0f), 2500.0f, "Hz", 0);
+
     return layout;
 }
 } // namespace
@@ -167,6 +173,7 @@ BasslayerProcessor::BasslayerProcessor()
     fmDecay = get ("fmDecay");       fmSus = get ("fmSus");
     crush = get ("crush");           crushBits = get ("crushBits");   crushRate = get ("crushRate");
     crushLow = get ("crushLow");     crushHigh = get ("crushHigh");
+    toneSlope = get ("toneSlope");   bright = get ("bright");         brightFrom = get ("brightFrom");
     noiseLevel = get ("noiseLevel"); noiseType = get ("noiseType");   noiseMode = get ("noiseMode");
     noiseDec = get ("noiseDec");     noiseHP = get ("noiseHP");       noiseLP = get ("noiseLP");
     noiseDuck = get ("noiseDuck");   duckHigh = get ("duckHigh");     duckXover = get ("duckXover");
@@ -240,6 +247,9 @@ basslayer::Params BasslayerProcessor::readParams() const
     t.crushRate = juce::roundToInt (crushRate->load());
     t.crushLowHz = crushLow->load();
     t.crushHighHz = crushHigh->load();
+    t.gentleTone = toneSlope->load() > 0.5f;
+    t.bright = bright->load() / 100.0f;
+    t.brightHz = brightFrom->load();
     t.noise = noiseLevel->load() / 100.0f;
     t.noiseType = static_cast<basslayer::NoiseType> (juce::roundToInt (noiseType->load()));
     t.noiseBed = noiseMode->load() > 0.5f;
@@ -343,6 +353,8 @@ void BasslayerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 
         const auto m = meta.getMessage();
         const auto now = transportAt (meta.samplePosition);
+
+        if (m.isNoteOn())             lastNote.store (m.getNoteNumber());
 
         if (m.isNoteOn())             engine.noteOn (params, lane, now, m.getNoteNumber(), m.getVelocity());
         else if (m.isNoteOff())       engine.noteOff (params, lane, now, m.getNoteNumber());
