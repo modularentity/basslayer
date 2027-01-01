@@ -7,7 +7,7 @@ namespace basslayer
 {
 
 // Two cycles of the sound as a held note strikes, for the display. It plays the real engine, so what you see
-// is what the settings do. Movement is left out: whoop, slides, LFOs, duck and noise.
+// is what the settings do. Movement is left out: whoop, slides, LFOs, duck, punch and noise.
 inline std::vector<float> renderWaveShape (Params p, int note)
 {
     constexpr double sampleRate = 48000.0;
@@ -19,6 +19,7 @@ inline std::vector<float> renderWaveShape (Params p, int note)
     p.sustain = 1.0f;
     p.velToLevelDb = 0.0f;
     p.timbre.noise = 0.0f;
+    p.timbre.topPunchDb = 0.0f;
     p.timbre.fmSustain = 1.0f;
     p.lfos = {};
 

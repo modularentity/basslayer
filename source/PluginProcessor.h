@@ -70,7 +70,7 @@ private:
                        *attack, *decay, *sustain, *release, *velLevel, *output,
                        *laneOn, *slideTime, *ratGate, *ratFade, *duckOn, *duckDepth, *duckHold, *duckRel,
                        *timbreOn, *drive, *asym, *fold, *follow, *clean, *tone, *h2, *h3, *h4, *h5,
-                       *fmAmt, *fmRatio, *fmDecay, *fmSus, *crush, *crushBits, *crushRate, *crushLow, *crushHigh, *toneSlope, *bright, *brightFrom,
+                       *fmAmt, *fmRatio, *fmDecay, *fmSus, *crush, *crushBits, *crushRate, *crushLow, *crushHigh, *toneSlope, *topShelf, *topFrom, *topPunch, *topLength,
                        *noiseLevel, *noiseType, *noiseMode, *noiseDec, *noiseHP, *noiseLP,
                        *noiseDuck, *duckHigh, *duckXover,
                        *filterMode, *filterCut, *filterRes, *filterTrack, *filterHarm;

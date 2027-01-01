@@ -2,7 +2,7 @@
 
 A mono bass synth plugin (VST3) for techno, built around a per-note pitch "whoop".
 
-**Status: early development, stage 5.** A mono bass with whoop, slide, a 16-step lane, ratchets, a beat-synced kick duck, a timbre section with a bitcrusher and a brightness stage, a resonant filter, two LFOs and presets.
+**Status: early development, stage 5.** A mono bass with whoop, slide, a 16-step lane, ratchets, a beat-synced kick duck, a timbre section with a bitcrusher and a clean top-end shelf, a resonant filter, two LFOs and presets.
 Parameters may still change, so bounce to audio anything you want to keep.
 
 ## Install on a Mac (Apple Silicon, macOS 13 or later)
@@ -53,12 +53,13 @@ To update, quit Live first, replace the file, then repeat step 3.
 - **Rate** is in steps per cycle of the note, not in Hz. That keeps the grit in key on every note.
 - **Duck Highs** ducks it.
 
-### Shape, Tone and Bright
+### Shape, Tone and Top end
 
-- The **Waveform** display shows two cycles of the sound as a note strikes, drawn by the real sound engine. A faint line keeps the shape from before your last change. It leaves out whoop, LFOs, duck and noise.
+- The **Waveform** display shows two cycles of the sound as a note strikes, drawn by the real sound engine. A faint line keeps the shape from before your last change. It leaves out whoop, LFOs, duck, punch and noise.
 - **Drive** makes the wave square. **Asymmetry** makes it lopsided and slightly saw-like, mostly at moderate drive. The **Harmonics** bars get closest to a saw: try 83, 55, 42 and 33% with little drive.
 - **Tone** has a slope switch: *24 dB* per octave (the default), or *12 dB*, which is softer and never overshoots.
-- **Bright** makes new highs and lifts them, after the filter and Crush, so it works on a heavily filtered bass. **From** sets where they start. The low end is not touched, and Duck Highs ducks it.
+- **Top end** is a clean high shelf over the bass and Crush, after the filter. **Shelf** is its gain and **From** its frequency. **Punch** raises the same shelf for a moment as each note starts, for **Length**.
+- It only changes volume, so it adds no harmonics and can only lift what is already there. With little drive, or with Tone or the filter low, set From lower (500 to 1000 Hz) or open those up first. Shelf and Punch together stop at 18 dB.
 
 ### Filter
 

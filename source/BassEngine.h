@@ -421,7 +421,7 @@ public:
     {
         for (auto* f : { &subCut1, &subCut2, &tone1, &tone2, &toneGentle, &shelf, &crushLow1, &crushLow2, &crushHigh1, &crushHigh2, &noiseHigh, &noiseLow }) f->reset();
         filter.reset();
-        brightener.reset();
+        top.reset();
         bodyDown.reset();
         crushDown.reset();
         noise.reset (sr);
@@ -431,11 +431,12 @@ public:
         fresh = true;
     }
 
+    void noteStarted (const TimbreParams& p) { top.noteStarted (p.topPunchMs, sr); }
+
     // Called every few samples. Everything set here glides, so automation does not step.
     void update (const TimbreParams& p, bool playing, double noteHz)
     {
-        pitch = noteHz;
-        brightOctaves = std::log2 (p.brightHz);
+        topOctaves = std::log2 (p.topHz);
         gentleTarget = p.gentleTone ? 1.0 : 0.0;
         const auto cutoff = p.keyTrack ? p.trackHarmonic * noteHz : (double) p.cutoffHz;
         cutoffOctaves = std::log2 (modulated (LfoTarget::cutoff, cutoff, p.cutoffShift));
@@ -519,11 +520,12 @@ public:
             body = filter.process (body, t.filterMode, cutoffOctaves, t.resonance, glideCoef, sr);
 
         const auto crush = crushHigh2.process (crushHigh1.process (crushLow2.process (crushLow1.process (crushDown.process (in.crush)))));
-        const auto added = brightener.process (body + crush, t.bright, brightOctaves, pitch, glideCoef, sr);
         const auto hiss = in.noise * live.noiseGain + bed;
         const auto noiseIn = hiss > 1.0e-7 ? noise.next (t.noiseType) * hiss : 0.0;
 
-        return (shelf.process (body) + crush + added) * highGain + noiseLow.process (noiseHigh.process (noiseIn)) * noiseGain;
+        const auto shaped = top.process (shelf.process (body) + crush, t.topShelfDb, t.topPunchDb, topOctaves, glideCoef, sr);
+
+        return shaped * highGain + noiseLow.process (noiseHigh.process (noiseIn)) * noiseGain;
     }
 
 private:
@@ -565,8 +567,8 @@ private:
     Noise noise;
     Decimator bodyDown, crushDown;
     ResonantFilter filter;
-    Brightener brightener;
-    double pitch = 55.0, brightOctaves = 11.0, gentle = 0.0, gentleTarget = 0.0;
+    TopEnd top;
+    double topOctaves = 11.0, gentle = 0.0, gentleTarget = 0.0;
     double cutoffOctaves = 13.5;
     Filter subCut1, subCut2, tone1, tone2, toneGentle, shelf, crushLow1, crushLow2, crushHigh1, crushHigh2, noiseHigh, noiseLow;
 
@@ -759,6 +761,7 @@ private:
 
         currentIndex = (currentIndex + 1) % (int) voices.size();
         current().start (p, note, velocity, whoop, rise, slideFromHz, sr);
+        timbre.noteStarted (p.timbre);
     }
 
     void runTimers()

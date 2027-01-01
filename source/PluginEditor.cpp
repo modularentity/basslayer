@@ -454,8 +454,8 @@ void WaveDisplay::timerCallback()
     const auto& t = p.timbre;
     const std::vector<float> now { (float) owner.getLastNote(), (float) t.on, t.driveDb, t.asymmetry, t.fold, t.follow, t.clean, t.toneHz,
                                    (float) t.gentleTone, t.harmonics[0], t.harmonics[1], t.harmonics[2], t.harmonics[3], t.fmAmount,
-                                   (float) t.fmRatio, t.crush, t.crushBits, (float) t.crushRate, t.crushLowHz, t.crushHighHz, t.bright,
-                                   t.brightHz, (float) t.filterMode, t.cutoffHz, t.resonance, (float) t.keyTrack, t.trackHarmonic };
+                                   (float) t.fmRatio, t.crush, t.crushBits, (float) t.crushRate, t.crushLowHz, t.crushHighHz, t.topShelfDb,
+                                   t.topHz, (float) t.filterMode, t.cutoffHz, t.resonance, (float) t.keyTrack, t.trackHarmonic };
     const auto time = juce::Time::getMillisecondCounter();
     constexpr juce::uint32 ghostMs = 1500;
 
@@ -658,7 +658,7 @@ BasslayerPanel::BasslayerPanel (BasslayerProcessor& p) : owner (p), lane (p), du
 
     // Row 3: filter and movement
     y += cardH + gap;
-    row (16.2f, 5);
+    row (17.4f, 5);
     {
         auto r = addCard ("Filter", next (4.4f), blue);
         auto left = r.removeFromLeft (r.getWidth() * 13 / 44).reduced (4, 0);
@@ -687,9 +687,11 @@ BasslayerPanel::BasslayerPanel (BasslayerProcessor& p) : owner (p), lane (p), du
         addKnob (r, "crushHigh", "High cut", red);
     }
     {
-        auto r = addCard ("Bright", next (2.4f), cyan);
-        addKnob (split (r, 2), "bright", "Amount", cyan, Size::large, "Makes new highs and lifts them, after the filter and Crush. The low end is not touched.");
-        addKnob (r, "brightFrom", "From", cyan, Size::normal, "Where the brightness starts");
+        auto r = addCard ("Top end", next (3.6f), cyan);
+        addKnob (split (r, 4), "topShelf", "Shelf", cyan, Size::normal, "A clean high shelf over the bass and Crush. It lifts what is there and adds no harmonics.");
+        addKnob (split (r, 3), "topFrom", "From", cyan, Size::normal, "Where the shelf and the punch start");
+        addKnob (split (r, 2), "topPunch", "Punch", cyan, Size::normal, "Raises the same range for a moment as each note starts");
+        addKnob (r, "topLength", "Length", cyan, Size::normal, "How long the punch lasts");
     }
 
     // Row 4: noise and the kick
@@ -712,7 +714,7 @@ BasslayerPanel::BasslayerPanel (BasslayerProcessor& p) : owner (p), lane (p), du
         addKnob (split (r, 6), "duckDepth", "Depth", green, Size::large);
         addKnob (split (r, 5), "duckHold", "Hold", green);
         addKnob (split (r, 4), "duckRel", "Recovery", green);
-        addKnob (split (r, 3), "duckHigh", "Highs", green, Size::normal, "Depth above the corner, including Crush and Bright");
+        addKnob (split (r, 3), "duckHigh", "Highs", green, Size::normal, "Depth above the corner, including Crush");
         addKnob (split (r, 2), "duckXover", "Corner", green, Size::normal, "Depth works below this, Highs above it");
         addKnob (r, "noiseDuck", "Noise", green);
     }
@@ -812,8 +814,9 @@ bool BasslayerPanel::isUseful (const juce::String& id) const
     if (any ({ "whoopMode", "whoopDir" }))  return ! on ("laneOn");
     if (id == "whoopThr")                   return ! on ("laneOn") && value ("whoopMode") > 1.5f;
     if (any ({ "slideTime", "ratGate", "ratFade" })) return on ("laneOn");
-    if (any ({ "drive", "follow", "asym", "fold", "clean", "tone", "h2", "h3", "h4", "h5", "fmAmt", "crush", "noiseLevel", "filterMode", "toneSlope", "bright" })) return timbre;
-    if (id == "brightFrom")                 return timbre && value ("bright") > 0.0f;
+    if (any ({ "drive", "follow", "asym", "fold", "clean", "tone", "h2", "h3", "h4", "h5", "fmAmt", "crush", "noiseLevel", "filterMode", "toneSlope", "topShelf", "topPunch" })) return timbre;
+    if (id == "topFrom")                    return timbre && (std::abs (value ("topShelf")) > 0.04f || value ("topPunch") > 0.0f);
+    if (id == "topLength")                  return timbre && value ("topPunch") > 0.0f;
     if (id.startsWith ("fm"))               return timbre && value ("fmAmt") > 0.0f;
     if (id.startsWith ("crush"))            return timbre && value ("crush") > 0.0f;
     if (id == "noiseDec")                   return timbre && value ("noiseLevel") > 0.0f && ! on ("noiseMode");

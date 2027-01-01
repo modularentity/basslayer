@@ -141,8 +141,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     since = 6;
     layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "toneSlope", since }, "Tone Slope",
                                                               juce::StringArray { "24 dB", "12 dB" }, 0));
-    add ("bright", "Bright", { 0.0f, 100.0f, 0.1f }, 0.0f, "%", 0);
-    add ("brightFrom", "Bright From", logRange (1000.0f, 6000.0f), 2500.0f, "Hz", 0);
+    // Bright was here in 0.5.1 only. Its IDs (bright, brightFrom) must not be used again.
+
+    since = 7;
+    add ("topShelf", "Top Shelf", { -12.0f, 12.0f, 0.1f }, 0.0f, "dB", 1);
+    add ("topFrom", "Top From", logRange (300.0f, 10000.0f), 2000.0f, "Hz", 0);
+    add ("topPunch", "Top Punch", { 0.0f, 12.0f, 0.1f }, 0.0f, "dB", 1);
+    add ("topLength", "Top Punch Length", logRange (10.0f, 300.0f), 60.0f, "ms", 0);
 
     return layout;
 }
@@ -173,7 +178,9 @@ BasslayerProcessor::BasslayerProcessor()
     fmDecay = get ("fmDecay");       fmSus = get ("fmSus");
     crush = get ("crush");           crushBits = get ("crushBits");   crushRate = get ("crushRate");
     crushLow = get ("crushLow");     crushHigh = get ("crushHigh");
-    toneSlope = get ("toneSlope");   bright = get ("bright");         brightFrom = get ("brightFrom");
+    toneSlope = get ("toneSlope");
+    topShelf = get ("topShelf");     topFrom = get ("topFrom");
+    topPunch = get ("topPunch");     topLength = get ("topLength");
     noiseLevel = get ("noiseLevel"); noiseType = get ("noiseType");   noiseMode = get ("noiseMode");
     noiseDec = get ("noiseDec");     noiseHP = get ("noiseHP");       noiseLP = get ("noiseLP");
     noiseDuck = get ("noiseDuck");   duckHigh = get ("duckHigh");     duckXover = get ("duckXover");
@@ -248,8 +255,10 @@ basslayer::Params BasslayerProcessor::readParams() const
     t.crushLowHz = crushLow->load();
     t.crushHighHz = crushHigh->load();
     t.gentleTone = toneSlope->load() > 0.5f;
-    t.bright = bright->load() / 100.0f;
-    t.brightHz = brightFrom->load();
+    t.topShelfDb = topShelf->load();
+    t.topHz = topFrom->load();
+    t.topPunchDb = topPunch->load();
+    t.topPunchMs = topLength->load();
     t.noise = noiseLevel->load() / 100.0f;
     t.noiseType = static_cast<basslayer::NoiseType> (juce::roundToInt (noiseType->load()));
     t.noiseBed = noiseMode->load() > 0.5f;

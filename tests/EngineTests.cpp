@@ -420,40 +420,47 @@ static void timbreTests (double sr)
         }
     }
 
-    // Bright: plenty of highs from a filtered bass, in key, with the low end left alone
+    // Top end: lifts the highs by the amount shown, leaves the lows, and adds nothing new
     {
         Params b;
         b.whoopMode = WhoopMode::off; b.sustain = 1.0f;
         auto& bt = b.timbre;
-        bt.on = true; bt.filterMode = FilterMode::lowPass; bt.cutoffHz = 150; bt.driveDb = 20;
-        for (int note : { 33, 45, 57 })
-        {
-            const auto hz = noteToHz (note, 0);
-            bt.bright = 0.0f;
-            const auto plain = render (b, { { 0, note, 127 } }, 1.0, sr);
-            bt.bright = 1.0f;
-            const auto y = render (b, { { 0, note, 127 } }, 1.0, sr);
-            auto top = [&] (const std::vector<float>& x, double offset)
-            {
-                double e = 0;
-                for (double f = hz * std::ceil (3000 / hz); f < 10000; f += hz) e += std::pow (10.0, harmonicDb (x, f + offset * hz, sr, 0.4, 0.5) / 10);
-                return 10 * std::log10 (e + 1e-20);
-            };
-            const auto name = " at " + std::to_string ((int) std::lround (hz)) + " Hz, dB";
-            check (top (y, 0) > -24 && top (plain, 0) < -60, "bright adds highs" + name, top (y, 0), top (plain, 0));
-            double off = -200;
-            for (double d : { 0.2, 0.364, 0.5, 0.727 }) off = std::max (off, top (y, d));
-            check (off < top (y, 0) - 35, "bright stays in key" + name, off, top (y, 0));
-            near ("bright leaves the fundamental alone" + name, harmonicDb (y, hz, sr, 0.4, 0.5), harmonicDb (plain, hz, sr, 0.4, 0.5), 0.15);
-        }
-        const auto ended = render (b, { { 0, 33, 127 }, { 0.3, 33, 0 } }, 2.0, sr);
-        near ("bright falls silent with the note", peak (ended, (size_t) (1.5 * sr), ended.size()), 0.0, 1e-4);
+        bt.on = true; bt.driveDb = 30; bt.toneHz = 12000; bt.topHz = 1500;
+        const auto plain = render (b, { { 0, 45, 127 } }, 1.0, sr);
+        bt.topShelfDb = 12;
+        const auto lifted = render (b, { { 0, 45, 127 } }, 1.0, sr);
+        const auto change = [&] (int k) { return harmonicDb (lifted, 110.0 * k, sr, 0.4, 0.5) - harmonicDb (plain, 110.0 * k, sr, 0.4, 0.5); };
+        near ("shelf at 12 dB, change at 7.6 kHz, dB", change (69), 12, 0.3);
+        near ("shelf change at 110 Hz, dB", change (1), 0, 0.02);
 
-        // Quiet notes get the same brightness, in proportion
-        b.velToLevelDb = 24;
-        const auto loud = render (b, { { 0, 33, 127 } }, 1.0, sr), quiet = render (b, { { 0, 33, 32 } }, 1.0, sr);
-        const auto ratio = [&] (const std::vector<float>& x) { return harmonicDb (x, 55 * 70, sr, 0.4, 0.5) - harmonicDb (x, 55, sr, 0.4, 0.5); };
-        near ("bright is the same on quiet notes, dB", ratio (quiet), ratio (loud), 3);
+        // A bare sine must stay a bare sine, whatever the top end does
+        bt.driveDb = 0; bt.asymmetry = 0; bt.clean = 1.0f; bt.topShelfDb = 0;
+        const auto sine = render (b, { { 0, 45, 127 } }, 1.0, sr);
+        bt.topShelfDb = 12; bt.topPunchDb = 12; bt.topPunchMs = 300; bt.topHz = 300;
+        const auto pushed = render (b, { { 0, 45, 127 } }, 1.0, sr);
+        double added = -200;
+        for (int k = 8; k < 90; ++k)
+            added = std::max (added, harmonicDb (pushed, 110.0 * k, sr, 0.4, 0.5) - std::max (-110.0, harmonicDb (sine, 110.0 * k, sr, 0.4, 0.5) + 19));
+        check (added < 1, "shelf and punch add no harmonics, dB", added, 0);
+
+        // Punch: louder highs at the start of a note, back to normal after it
+        bt.driveDb = 30; bt.toneHz = 12000; bt.topHz = 1500; bt.topShelfDb = 0; bt.topPunchDb = 12; bt.topPunchMs = 60;
+        const auto punchy = render (b, { { 0, 45, 127 } }, 1.0, sr);
+        bt.topPunchDb = 0;
+        const auto flat = render (b, { { 0, 45, 127 } }, 1.0, sr);
+        const auto highs = [&] (const std::vector<float>& x, double from, double to) { return clickiness ({ x.begin(), x.end() }, from, to, sr); };
+        check (highs (punchy, 0.002, 0.012) > highs (flat, 0.002, 0.012) + 5, "punch lifts the start, dB", highs (punchy, 0.002, 0.012), highs (flat, 0.002, 0.012));
+        near ("punch is gone later, dB", highs (punchy, 0.4, 0.8), highs (flat, 0.4, 0.8), 0.1);
+
+        // Retriggering while the punch is still up must not step
+        bt.driveDb = 0; bt.clean = 0; bt.topPunchDb = 12; bt.topPunchMs = 300; bt.topHz = 300;
+        std::vector<Ev> roll;
+        for (int i = 0; i < 20; ++i) roll.push_back ({ i * 0.0537, 33, 127 });
+        const auto x = render (b, roll, 1.2, sr);
+        bt.topPunchDb = 0;
+        const auto y = render (b, roll, 1.2, sr);
+        check (clickiness ({ x.begin(), x.end() }, 0.01, 1.1, sr) < clickiness ({ y.begin(), y.end() }, 0.01, 1.1, sr) + 13, "punch retrigger adds no click beyond its own lift, dB",
+               clickiness ({ x.begin(), x.end() }, 0.01, 1.1, sr), clickiness ({ y.begin(), y.end() }, 0.01, 1.1, sr));
     }
 
     // Tone slopes: the gentle one is 12 dB per octave and does not overshoot
@@ -470,12 +477,12 @@ static void timbreTests (double sr)
     near ("noise bed while stopped", peak (render (p, {}, 0.5, sr), 0, 1u << 30), 0.0, 1e-9);
     check (peak (playSteps (p, Lane {}, {}, 4, sr), 0, 1u << 30) > 0.05, "noise bed while playing", peak (playSteps (p, Lane {}, {}, 4, sr), 0, 1u << 30), 0.3);
 
-    p.timbre.noiseBed = false; p.timbre.crush = 1.0f; p.timbre.crushBits = 1.0f; p.timbre.bright = 1.0f; p.timbre.fmAmount = 1.0f; p.timbre.fmRatio = 7;
+    p.timbre.noiseBed = false; p.timbre.crush = 1.0f; p.timbre.crushBits = 1.0f; p.timbre.topShelfDb = 12; p.timbre.topPunchDb = 12; p.timbre.fmAmount = 1.0f; p.timbre.fmRatio = 7;
     p.timbre.harmonics = { 1.0f, 1.0f, 1.0f, 1.0f }; p.timbre.fold = 1.0f; p.timbre.driveDb = 36;
     const auto extreme = render (p, { { 0, 33, 127 }, { 0.1, 60, 127 }, { 0.2, 24, 127 }, { 0.3, 24, 0 } }, 3.0, sr);
     bool finite = true;
     for (auto v : extreme) finite = finite && std::isfinite (v);
-    check (finite && peak (extreme, 0, 1u << 30) < 16, "everything at maximum stays finite", peak (extreme, 0, 1u << 30), 2);
+    check (finite && peak (extreme, 0, 1u << 30) < 24, "everything at maximum stays finite", peak (extreme, 0, 1u << 30), 2);
     near ("and falls silent", peak (extreme, (size_t) (2.5 * sr), extreme.size()), 0.0, 1e-4);
 }
 

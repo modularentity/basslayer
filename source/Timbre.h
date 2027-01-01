@@ -50,8 +50,10 @@ struct TimbreParams
     float crushLowHz   = 400.0f;
     float crushHighHz  = 6000.0f;
 
-    float bright       = 0.0f;
-    float brightHz     = 2500.0f;
+    float topShelfDb   = 0.0f;
+    float topHz        = 2000.0f;
+    float topPunchDb   = 0.0f;     // extra shelf gain as each note starts
+    float topPunchMs   = 60.0f;
 
     float noise        = 0.0f;
     NoiseType noiseType = NoiseType::white;
@@ -125,17 +127,6 @@ class Decimator
 {
 public:
     void reset() { state = {}; }
-
-    // One host-rate sample in, four out: the same filter, used to fill in between samples
-    std::array<double, oversampling> expand (double x)
-    {
-        std::array<double, oversampling> out {};
-
-        for (size_t i = 0; i < out.size(); ++i)
-            out[i] = step (i == 0 ? x * oversampling : 0.0);
-
-        return out;
-    }
 
     double process (const std::array<double, oversampling>& in)
     {
@@ -285,78 +276,62 @@ private:
     bool wasLow = true, dirty = true, fresh = true, resting = false;
 };
 
-// Adds highs at the end of the chain. A high shelf alone has nothing to lift in a low, filtered bass, so this first
-// makes new harmonics by clipping the sound very hard, keeps only their top end, then lifts everything up there.
-//
-// The clipping works on the sound divided by its own level and is scaled back afterwards, so quiet notes get
-// the same brightness as loud ones. It leans slightly to one side, which gives even as well as odd harmonics.
-class Brightener
+// A clean high shelf over the bass and the crush. Punch raises the same shelf for a moment as each note starts.
+// This is only ever a change of volume, so it adds no harmonics and cannot lift what is not there.
+class TopEnd
 {
 public:
     void reset()
     {
-        for (auto* f : { &cut1, &cut2, &shelf }) f->reset();
-        up.reset();
-        down.reset();
-        level = amountNow = 0.0;
+        shelf.reset();
+        gainNow = punchNow = 0.0;
         octavesNow = -1.0;
+        age = -1.0;
     }
 
-    // Returns only what is added to the sound. octaves is log2 of the start frequency.
-    double process (double x, double amount, double octaves, double noteHz, double coef, double sr)
+    void noteStarted (double lengthMs, double sr)
     {
-        if (amount <= 0.0 && amountNow < 1.0e-5)
+        // Carry on from the current height, so a new note never makes the gain jump
+        from = envelope (sr);
+        age = 0.0;
+        length = std::max (0.005, lengthMs * 0.001);
+    }
+
+    double process (double x, double gainDb, double punchDb, double octaves, double coef, double sr)
+    {
+        if (std::abs (gainDb) <= 0.0 && punchDb <= 0.0 && std::abs (gainNow) < 1.0e-4 && punchNow < 1.0e-4)
         {
-            if (amountNow > 0.0 || level > 0.0)
-                reset();
-
-            return 0.0;
-        }
-
-        const auto before = amountNow;
-        amountNow += (amount - amountNow) * coef;
-
-        if (octavesNow < 0.0)
+            shelf.reset();
+            gainNow = punchNow = 0.0;
             octavesNow = octaves;
-
-        const auto moved = std::abs (octaves - octavesNow) > 1.0e-6;
-        octavesNow += (octaves - octavesNow) * coef;
-
-        if (moved || std::abs (amountNow - before) > 1.0e-7)
-        {
-            const auto hz = std::exp2 (octavesNow);
-            cut1.setHighPass (hz, sr);
-            cut2.setHighPass (hz, sr);
-            shelf.setHighShelf (hz, sr, 12.0 * amountNow);
+            if (age >= 0.0) age += 1.0;
+            return x;
         }
 
-        // The level of the last cycle or so
-        level = std::max (std::abs (x), level * std::exp (-1.0 / (0.03 * sr)));
+        gainNow += (gainDb - gainNow) * coef;
+        punchNow += (punchDb - punchNow) * coef;
+        octavesNow = octavesNow < 0.0 ? octaves : octavesNow + (octaves - octavesNow) * coef;
 
-        // Steeper edges for low notes, so every note reaches about the same height
-        const auto hardness = std::clamp (200.0 * 55.0 / std::max (20.0, noteHz), 20.0, 400.0);
-        auto fine = up.expand (x);
-
-        for (auto& v : fine)
-            v = std::tanh (hardness * (v / (level + 0.003) + 0.2)) * level;
-
-        const auto added = cut2.process (cut1.process (down.process (fine))) * 0.6 * amountNow * amountNow;
-        const auto extra = shelf.process (x + added) - x;
-
-        // The new highs are short spikes. Round off any that would stand far above the bass itself.
-        const auto ceiling = 1.2 * level + 1.0e-9, knee = 0.5 * ceiling;
-        const auto size = std::abs (extra);
-
-        if (size <= knee)
-            return extra;
-
-        return std::copysign (knee + (ceiling - knee) * std::tanh ((size - knee) / (ceiling - knee)), extra);
+        shelf.setHighShelf (std::exp2 (octavesNow), sr, std::min (18.0, gainNow + punchNow * envelope (sr)));
+        if (age >= 0.0) age += 1.0;
+        return shelf.process (x);
     }
 
 private:
-    Filter cut1, cut2, shelf;
-    Decimator up, down;
-    double level = 0.0, amountNow = 0.0, octavesNow = -1.0;
+    // Up in 1.5 ms, then falling away over the set length
+    double envelope (double sr) const
+    {
+        constexpr double rise = 0.0015;
+        const auto t = age / sr;
+
+        if (age < 0.0)
+            return 0.0;
+
+        return t < rise ? from + (1.0 - from) * t / rise : std::exp (-3.0 * (t - rise) / length);
+    }
+
+    Filter shelf;
+    double gainNow = 0.0, punchNow = 0.0, octavesNow = -1.0, age = -1.0, from = 0.0, length = 0.06;
 };
 
 // Drive, asymmetry, fold and the harmonic mixer as one curve. The values glide, so automation is smooth.

@@ -130,9 +130,9 @@ int main (int argc, char** argv)
     for (int block : { 32, 441, 2048 })
         check (difference (moving, play (p, notes, 16, true, block)) < 1e-4, "LFOs are the same with block size " + juce::String (block), difference (moving, play (p, notes, 16, true, block)));
 
-    set (p, "bright", 50.0f);
+    set (p, "topShelf", 9.0f); set (p, "topPunch", 9.0f);
     const auto brighter = play (p, notes, 16, true, 512);
-    check (difference (moving, brighter) > 0.02, "Bright changes the sound", difference (moving, brighter));
+    check (difference (moving, brighter) > 0.02, "the top end changes the sound", difference (moving, brighter));
     set (p, "toneSlope", 1.0f);
     const auto gentle = play (p, notes, 16, true, 512);
     check (difference (brighter, gentle) > 0.005, "the Tone slope changes the sound", difference (brighter, gentle));
@@ -226,7 +226,7 @@ int main (int argc, char** argv)
     check (p.state.getRawParameterValue ("duckOn")->load() < 0.5f, "version 0.1 set loads with the duck off", 0);
     check (p.state.getRawParameterValue ("timbreOn")->load() < 0.5f, "version 0.1 set loads with the timbre off", 0);
     check (p.state.getRawParameterValue ("filterMode")->load() < 0.5f && p.state.getRawParameterValue ("lfo1Target")->load() < 0.5f, "version 0.1 set loads with the filter and LFOs off", 0);
-    check (p.state.getRawParameterValue ("bright")->load() <= 0.0f && p.state.getRawParameterValue ("toneSlope")->load() < 0.5f, "version 0.1 set loads without Bright, at 24 dB", 0);
+    check (p.state.getRawParameterValue ("topPunch")->load() <= 0.0f && p.state.getRawParameterValue ("toneSlope")->load() < 0.5f, "version 0.1 set loads with a flat top end, at 24 dB", 0);
     check (p.getStep (2) == basslayer::Step {}, "version 0.1 set loads with a blank lane", 0);
     check (std::abs (p.state.getRawParameterValue ("decay")->load() - 300.0f) < 0.01f, "version 0.1 settings are kept", p.state.getRawParameterValue ("decay")->load());
 
