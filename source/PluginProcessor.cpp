@@ -149,6 +149,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     add ("topPunch", "Top Punch", { 0.0f, 12.0f, 0.1f }, 0.0f, "dB", 1);
     add ("topLength", "Top Punch Length", logRange (10.0f, 300.0f), 60.0f, "ms", 0);
 
+    since = 8;
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "wave", since }, "Wave",
+                                                              juce::StringArray { "Sine", "Sharktooth", "Saw" }, 0));
+
     return layout;
 }
 } // namespace
@@ -179,6 +183,7 @@ BasslayerProcessor::BasslayerProcessor()
     crush = get ("crush");           crushBits = get ("crushBits");   crushRate = get ("crushRate");
     crushLow = get ("crushLow");     crushHigh = get ("crushHigh");
     toneSlope = get ("toneSlope");
+    wave = get ("wave");
     topShelf = get ("topShelf");     topFrom = get ("topFrom");
     topPunch = get ("topPunch");     topLength = get ("topLength");
     noiseLevel = get ("noiseLevel"); noiseType = get ("noiseType");   noiseMode = get ("noiseMode");
@@ -235,6 +240,8 @@ basslayer::Params BasslayerProcessor::readParams() const
     p.duckDepthDb = duckDepth->load();
     p.duckHoldMs = duckHold->load();
     p.duckRecoveryMs = duckRel->load();
+
+    p.wave = static_cast<basslayer::Wave> (juce::roundToInt (wave->load()));
 
     auto& t = p.timbre;
     t.on = timbreOn->load() > 0.5f;

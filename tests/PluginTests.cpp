@@ -79,6 +79,7 @@ int main (int argc, char** argv)
     if (argc >= 3 && juce::String (argv[1]) == "--snapshot")
     {
         if (argc == 4) p.loadFactoryPreset (juce::String (argv[3]).getIntValue());
+        if (argc == 4) set (p, "wave", juce::String (argv[2]).contains ("saw") ? 2.0f : juce::String (argv[2]).contains ("shark") ? 1.0f : 0.0f);
         play (p, {}, 6.2, true, 512);
         std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
         juce::File file (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
@@ -138,6 +139,11 @@ int main (int argc, char** argv)
     check (difference (brighter, gentle) > 0.005, "the Tone slope changes the sound", difference (brighter, gentle));
     check (difference (gentle, play (p, notes, 16, true, 32)) < 1e-4, "both are the same with block size 32", difference (gentle, play (p, notes, 16, true, 32)));
 
+    set (p, "wave", 2.0f);
+    const auto saw = play (p, notes, 16, true, 512);
+    check (difference (gentle, saw) > 0.05, "the wave menu changes the sound", difference (gentle, saw));
+    check (difference (saw, play (p, notes, 16, true, 32)) < 1e-4, "saw is the same with block size 32", difference (saw, play (p, notes, 16, true, 32)));
+
     // Save and recall into a fresh instance
     juce::MemoryBlock saved;
     p.getStateInformation (saved);
@@ -146,7 +152,7 @@ int main (int argc, char** argv)
     bool same = true;
     for (int i = 0; i < 16; ++i) same = same && q.getStep (i) == p.getStep (i);
     check (same, "steps are recalled", same);
-    check (identical (difference (gentle, play (q, notes, 16, true, 512))), "a recalled plugin sounds identical", difference (gentle, play (q, notes, 16, true, 512)));
+    check (identical (difference (saw, play (q, notes, 16, true, 512))), "a recalled plugin sounds identical", difference (saw, play (q, notes, 16, true, 512)));
 
     // Factory presets: every name, setting and step must be real, and every sound safe and audible
     for (size_t i = 0; i < getFactoryPresets().size(); ++i)
@@ -227,6 +233,7 @@ int main (int argc, char** argv)
     check (p.state.getRawParameterValue ("timbreOn")->load() < 0.5f, "version 0.1 set loads with the timbre off", 0);
     check (p.state.getRawParameterValue ("filterMode")->load() < 0.5f && p.state.getRawParameterValue ("lfo1Target")->load() < 0.5f, "version 0.1 set loads with the filter and LFOs off", 0);
     check (p.state.getRawParameterValue ("topPunch")->load() <= 0.0f && p.state.getRawParameterValue ("toneSlope")->load() < 0.5f, "version 0.1 set loads with a flat top end, at 24 dB", 0);
+    check (p.state.getRawParameterValue ("wave")->load() < 0.5f, "version 0.1 set loads as a sine", 0);
     check (p.getStep (2) == basslayer::Step {}, "version 0.1 set loads with a blank lane", 0);
     check (std::abs (p.state.getRawParameterValue ("decay")->load() - 300.0f) < 0.01f, "version 0.1 settings are kept", p.state.getRawParameterValue ("decay")->load());
 

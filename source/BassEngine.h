@@ -40,6 +40,8 @@ struct Params
     float duckHoldMs     = 30.0f;
     float duckRecoveryMs = 170.0f;
 
+    Wave wave = Wave::sine;
+
     TimbreParams timbre;
     std::array<LfoParams, 2> lfos {};
 };
@@ -123,6 +125,8 @@ inline double whoopAmount (const Params& p, int velocity)
 struct VoiceSum
 {
     double dry = 0.0;                                // the plain sine, used while the timbre section is off
+    std::array<double, oversampling> dryWave {};     // the same for a saw or sharktooth, made at 4x
+    bool hasDryWave = false;
     std::array<double, oversampling> body {}, crush {};
     double noise = 0.0;                              // summed noise envelopes
 };
@@ -146,6 +150,7 @@ public:
         level = targetLevel = levelFor (p, velocity);
         levelCoef = 1.0 - coefFor (0.005);
 
+        wave = p.wave;
         attackStep = 1.0 / std::max (1.0, p.attackMs * 0.001 * sr);
         sustain = p.sustain;
         decayCoef = coefFor (std::max (0.002, p.decayMs / 3000.0));
@@ -217,7 +222,7 @@ public:
     bool isHeld() const        { return stage == Stage::attack || stage == Stage::decay; }
     int  getNote() const       { return note; }
 
-    void next (VoiceSum& sum, bool timbre, const Shaper& shaper, const LiveTimbre& live)
+    void next (VoiceSum& sum, bool timbre, bool needDry, const Shaper& shaper, const LiveTimbre& live)
     {
         if (stage == Stage::idle && ! (timbre && isRinging()))
             return;
@@ -225,13 +230,23 @@ public:
         const auto hz = currentHz();
         const auto startEnv = env, startGain = env * fade();
 
-        sum.dry += std::sin (phase * twoPi) * startGain * level;
+        if (wave == Wave::sine)
+            sum.dry += std::sin (phase * twoPi) * startGain * level;
 
         const auto startPhase = phase;
         phase += hz / sr;
         age += 1.0;
         level += (targetLevel - level) * levelCoef;
         advanceEnvelope();
+
+        if (wave != Wave::sine && needDry)
+        {
+            const auto subStep = hz / sr / oversampling, gainStep = (env * fade() - startGain) / oversampling;
+            sum.hasDryWave = true;
+
+            for (int i = 0; i < oversampling; ++i)
+                sum.dryWave[(size_t) i] += waveAt (wave, startPhase + i * subStep, subStep) * (startGain + i * gainStep) * level;
+        }
 
         if (timbre)
             addTimbre (sum, shaper, live, startPhase, hz / sr, startEnv, startGain);
@@ -319,11 +334,14 @@ private:
 
         for (int i = 0; hasBody && i < oversampling; ++i)
         {
-            const auto x = fastSin (startPhase + i * subCycles + fmOffset);
+            const auto at = startPhase + i * subCycles + fmOffset;
+            const auto push = useFm ? bend * fastSin (fmPhase) : 0.0;
+            const auto x = fastSin (at);
+            const auto w = wave == Wave::sine ? x : waveAt (wave, at, subCycles + push);
 
             const auto gain = (startGain + i * gainStep) * level;
 
-            sum.body[(size_t) i] += shaper.process (x, startEnv + i * envStep) * gain;
+            sum.body[(size_t) i] += shaper.process (w, x, startEnv + i * envStep) * gain;
 
             if (useCrush) // hold the wave, then round it. The holds follow the note's own cycle
             {
@@ -332,7 +350,7 @@ private:
                 if (slot != crushSlot)
                 {
                     crushSlot = slot;
-                    crushHeld = std::round (shaper.crushSource (x) * live.crushSteps) / live.crushSteps;
+                    crushHeld = std::round (shaper.crushSource (w, x) * live.crushSteps) / live.crushSteps;
                 }
 
                 sum.crush[(size_t) i] += crushHeld * gain * live.crushGain;
@@ -340,7 +358,7 @@ private:
 
             if (useFm) // a second sine at a whole-number ratio bends the pitch of the first
             {
-                fmOffset += bend * fastSin (fmPhase);
+                fmOffset += push;
                 fmPhase += subCycles * fmRatio;
             }
         }
@@ -368,6 +386,7 @@ private:
     double env = 0.0, level = 1.0, sustain = 0.0;
     double attackStep = 1.0, decayCoef = 0.0, releaseCoef = 0.0, fadeAge = -1.0;
 
+    Wave wave = Wave::sine;
     int fmRatio = 1;
     double fmPhase = 0.0, fmOffset = 0.0, fmEnv = 0.0, fmSustain = 0.0, fmCoef = 0.0;
     double ringStep = 1.0, crushHeld = 0.0;
@@ -596,6 +615,8 @@ public:
     {
         timbre.reset();
         mix = freeQuarters = 0.0;
+        waveDown.reset();
+        waveTail = 0;
         untilUpdate = 0;
         started = false;
 
@@ -732,13 +753,20 @@ public:
         VoiceSum sum;
 
         for (auto& v : voices)
-            v.next (sum, useTimbre, timbre.getShaper(), timbre.getLive());
+            v.next (sum, useTimbre, mix < 1.0, timbre.getShaper(), timbre.getLive());
 
         // The limit is faster than any normal dip. It only acts when the position jumps or ducking is switched.
         const auto maxMove = 24.0 / (0.001 * sr);
         duckDb += std::clamp (duckGainDb (p, t) - duckDb, -maxMove, maxMove);
 
-        const auto plain = (float) sum.dry;
+        // The 4x waves come down to the host rate here, and the filter gets time to ring out after the last one
+        if (sum.hasDryWave)
+            waveTail = 200;
+
+        if (waveTail > 0 && --waveTail == 0)
+            waveDown.reset();
+
+        const auto plain = (float) (waveTail > 0 ? sum.dry + waveDown.process (sum.dryWave) : sum.dry);
         const auto dry = std::abs (duckDb) > 0.0 ? plain * (float) std::pow (10.0, duckDb / 20.0) : plain;
 
         return useTimbre ? (float) (dry * (1.0 - mix) + timbre.process (sum, p, duckAmount (p, t)) * mix) : dry;
@@ -787,6 +815,8 @@ private:
 
     std::array<Voice, 16> voices; // enough for long noise tails under fast ratchets
     TimbreSection timbre;
+    Decimator waveDown;
+    int waveTail = 0;
     Params now;                  // the settings with the LFOs applied, refreshed every 16 samples
     double mix = 0.0, freeQuarters = 0.0, depthNow = 0.0, depthTarget = 0.0, depthCoef = 1.0;
     int untilUpdate = 0;

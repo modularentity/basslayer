@@ -2,7 +2,7 @@
 
 A mono bass synth plugin (VST3) for techno, built around a per-note pitch "whoop".
 
-**Status: early development, stage 5.** A mono bass with whoop, slide, a 16-step lane, ratchets, a beat-synced kick duck, a timbre section with a bitcrusher and a clean top-end shelf, a resonant filter, two LFOs and presets.
+**Status: early development, stage 5.** A mono bass with sine, sharktooth and saw waves, whoop, slide, a 16-step lane, ratchets, a beat-synced kick duck, a timbre section with a bitcrusher and a clean top-end shelf, a resonant filter, two LFOs and presets.
 Parameters may still change, so bounce to audio anything you want to keep.
 
 ## Install on a Mac (Apple Silicon, macOS 13 or later)
@@ -20,7 +20,7 @@ To update, quit Live first, replace the file, then repeat step 3.
 
 ## Notes
 
-- Mono, last note wins. Notes restart the sine at phase 0, unless they slide.
+- Mono, last note wins. Notes restart the wave at phase 0, unless they slide.
 - MIDI note 33 is 55 Hz, which Live shows as **A0**.
 - Pitch, whoop and envelope settings are read when a note starts. Output, duck, drive, tone, harmonics and most other timbre settings move while a note sounds.
 
@@ -39,7 +39,7 @@ To update, quit Live first, replace the file, then repeat step 3.
 
 ### Timbre
 
-- **Timbre On** switches the whole section, including harmonics, FM, the filter, crush and noise. Off leaves the pure sine.
+- **Timbre On** switches the whole section, including harmonics, FM, the filter, crush and noise. Off leaves the plain wave.
 - **Drive Follow** makes the drive fall with the envelope, so tails clean up. **Clean Sine** mixes the undriven sine back in.
 - The harmonics are exact multiples of the note, so they stay in tune. FM uses whole-number ratios for the same reason.
 - **Noise Mode:** *Burst* plays with each note. *Bed* runs constantly while the host plays, for pumping with Duck Noise.
@@ -49,13 +49,14 @@ To update, quit Live first, replace the file, then repeat step 3.
 ### Crush
 
 - A bitcrushed layer on top of the bass. It skips Tone and the filter, so a low, filtered bass stays clean underneath.
-- It crushes the sine and the harmonic mixer, before the drive.
+- It crushes the wave and the harmonic mixer, before the drive.
 - **Rate** is in steps per cycle of the note, not in Hz. That keeps the grit in key on every note.
 - **Duck Highs** ducks it.
 
 ### Shape, Tone and Top end
 
-- The **Waveform** display shows two cycles of the sound as a note strikes, drawn by the real sound engine. A faint line keeps the shape from before your last change. It leaves out whoop, LFOs, duck, punch and noise.
+- The **Wave** menu sets the starting wave: *Sine*, *Sharktooth* (between a triangle and a saw) or *Saw*. It works with Timbre on or off, and a change applies from the next note. The Harmonics bars and Clean Sine always use a sine.
+- The display under it shows two cycles of the sound as a note strikes, drawn by the real sound engine. A faint line keeps the shape from before your last change. It leaves out whoop, LFOs, duck, punch and noise.
 - **Drive** makes the wave square. **Asymmetry** makes it lopsided and slightly saw-like, mostly at moderate drive. The **Harmonics** bars get closest to a saw: try 83, 55, 42 and 33% with little drive.
 - **Tone** has a slope switch: *24 dB* per octave (the default), or *12 dB*, which is softer and never overshoots.
 - **Top end** is a clean high shelf over the bass and Crush, after the filter. **Shelf** is its gain and **From** its frequency. **Punch** raises the same shelf for a moment as each note starts, for **Length**.

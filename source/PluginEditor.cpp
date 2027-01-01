@@ -452,7 +452,7 @@ void WaveDisplay::timerCallback()
     // Everything that shapes the wave. Anything else can move without drawing it again.
     const auto p = owner.readParams();
     const auto& t = p.timbre;
-    const std::vector<float> now { (float) owner.getLastNote(), (float) t.on, t.driveDb, t.asymmetry, t.fold, t.follow, t.clean, t.toneHz,
+    const std::vector<float> now { (float) owner.getLastNote(), (float) p.wave, (float) t.on, t.driveDb, t.asymmetry, t.fold, t.follow, t.clean, t.toneHz,
                                    (float) t.gentleTone, t.harmonics[0], t.harmonics[1], t.harmonics[2], t.harmonics[3], t.fmAmount,
                                    (float) t.fmRatio, t.crush, t.crushBits, (float) t.crushRate, t.crushLowHz, t.crushHighHz, t.topShelfDb,
                                    t.topHz, (float) t.filterMode, t.cutoffHz, t.resonance, (float) t.keyTrack, t.trackHarmonic };
@@ -626,7 +626,9 @@ BasslayerPanel::BasslayerPanel (BasslayerProcessor& p) : owner (p), lane (p), du
     y += cardH + gap;
     row (15.6f, 4);
     {
-        auto r = addCard ("Waveform", next (2.7f), orange);
+        const auto bounds = next (2.7f);
+        auto r = addCard ("Wave", bounds, orange);
+        addMenu ({ bounds.getRight() - 112, bounds.getY() + 4, 104, 20 }, "wave", "The wave everything starts from, with Timbre on or off. A change applies from the next note.");
         addAndMakeVisible (wave);
         wave.setBounds (r.reduced (5, 3));
     }

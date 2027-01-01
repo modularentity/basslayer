@@ -23,6 +23,32 @@ inline double fastSin (double cycles)
     return a * (1.0 + b * (-1.0 / 6.0 + b * (1.0 / 120.0 + b * (-1.0 / 5040.0 + b * (1.0 / 362880.0 - b / 39916800.0)))));
 }
 
+// Saved in Live sets by position: never reorder or add to this list
+enum class Wave { sine = 0, sharktooth = 1, saw = 2 };
+
+// One sample of a wave. cycles is the phase and step how far it moves per sample.
+// Each wave starts at zero and rises, in step with the sine, so a note begins quietly and Clean Sine adds up with it.
+// The jump, half a cycle later, is rounded over two samples (PolyBLEP), which at 4x keeps it clean.
+inline double waveAt (Wave wave, double cycles, double step)
+{
+    if (wave == Wave::sine)
+        return fastSin (cycles);
+
+    const auto x = cycles + 0.5 - std::floor (cycles + 0.5); // 0 to 1, with the jump at 0
+    const auto d = std::clamp (std::abs (step), 1.0e-9, 0.25);
+    auto saw = 2.0 * x - 1.0;
+
+    if (x < d)              { const auto t = x / d;         saw -= t + t - t * t - 1.0; }
+    else if (x > 1.0 - d)   { const auto t = (x - 1.0) / d; saw -= t * t + t + t + 1.0; }
+
+    if (wave == Wave::saw)
+        return saw;
+
+    // Sharktooth: halfway between a saw and a triangle, brought up to the same height
+    const auto triangle = 1.0 - 4.0 * std::abs (x - 0.75 - std::floor (x - 0.75 + 0.5));
+    return (saw + triangle) * 2.0 / 3.0;
+}
+
 enum class NoiseType { white = 0, pink = 1, blue = 2, crackle = 3, digital = 4 };
 
 enum class FilterMode { off = 0, lowPass = 1, bandPass = 2, notch = 3 };
@@ -366,11 +392,13 @@ public:
     void snap()               { now = target; }
     void glide (double coef)  { for (size_t i = 0; i < now.size(); ++i) now[i] += (target[i] - now[i]) * coef; }
 
-    // x is the raw sine, env the note's envelope. The result still needs multiplying by the envelope.
-    double process (double sine, double env) const
+    // wave is the chosen starting wave, env the note's envelope. The harmonic mixer and Clean Sine always use the
+    // sine, whatever the wave. The result still needs multiplying by the envelope.
+    double process (double wave, double sine, double env) const
     {
-        const auto x = sine * (1.0 - now[12] + now[12] * env);
-        const auto y = (std::tanh (now[4] * x + now[5]) - now[6]) * now[7];
+        const auto follow = 1.0 - now[12] + now[12] * env;
+        const auto x = sine * follow;
+        const auto y = (std::tanh (now[4] * (wave * follow) + now[5]) - now[6]) * now[7];
         auto v = now[9] > 1.0e-6 ? (1.0 - now[9]) * y + now[9] * fastSin (y * now[8]) : y;
 
         // Chebyshev polynomials turn a sine into its pure 2nd to 5th harmonics
@@ -383,12 +411,12 @@ public:
         return v * now[10] + now[11] * sine;
     }
 
-    // What the bitcrusher works on: the sine and the harmonic mixer, without the drive. A heavily driven wave is
+    // What the bitcrusher works on: the wave and the harmonic mixer, without the drive. A heavily driven wave is
     // nearly square already, and crushing a square changes nothing.
-    double crushSource (double x) const
+    double crushSource (double wave, double x) const
     {
         const auto x2 = x * x;
-        return (x + now[0] * (2.0 * x2 - 1.0) + now[1] * (4.0 * x2 - 3.0) * x + now[2] * ((8.0 * x2 - 8.0) * x2 + 1.0)
+        return (wave + now[0] * (2.0 * x2 - 1.0) + now[1] * (4.0 * x2 - 3.0) * x + now[2] * ((8.0 * x2 - 8.0) * x2 + 1.0)
                   + now[3] * ((16.0 * x2 - 20.0) * x2 + 5.0) * x) * now[10];
     }
 

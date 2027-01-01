@@ -569,6 +569,66 @@ static void movingFilterTests (double sr)
     near ("duck with the LFO down, dB", dip (4), -3, 0.5);
 }
 
+static void waveTests (double sr)
+{
+    std::printf ("-- waves, %.0f Hz\n", sr);
+    Params p;
+    p.whoopMode = WhoopMode::off;
+    p.sustain = 1.0f;
+    auto level = [&] (int note, double harmonic) { return harmonicDb (render (p, { { 0, note, 127 } }, 1.0, sr), noteToHz (note, 0) * harmonic, sr, 0.4, 0.5); };
+
+    // A saw's harmonics fall as 1/n. A sharktooth's follow from its saw and triangle halves.
+    p.wave = Wave::saw;
+    for (int n : { 1, 2, 3, 10, 50 })
+        near ("saw harmonic " + std::to_string (n) + ", dB", level (45, n), 20 * std::log10 (2 / (pi * n)), 0.3);
+    p.wave = Wave::sharktooth;
+    near ("sharktooth harmonic 1, dB", level (45, 1), 20 * std::log10 ((2 / pi + 8 / (pi * pi)) * 2 / 3), 0.1);
+    near ("sharktooth harmonic 2, dB", level (45, 2), 20 * std::log10 (1 / pi * 2 / 3), 0.1);
+
+    for (auto wave : { Wave::sharktooth, Wave::saw })
+    {
+        p.wave = wave;
+        const std::string name = wave == Wave::saw ? "saw" : "sharktooth";
+
+        // Folded harmonics, with the timbre off, driven hard, and on a high note
+        for (int setting = 0; setting < 3; ++setting)
+        {
+            p.timbre = {};
+            p.timbre.on = setting > 0;
+            p.timbre.toneHz = 12000;
+            p.timbre.driveDb = setting == 2 ? 24.0f : 0.0f;
+            const int note = 57;
+            const auto x = render (p, { { 0, note, 127 } }, 1.0, sr);
+            double stray = -200;
+            for (int n = 1; n <= 4; ++n)
+                for (double hz = std::fmod (n * sr, 220.0); hz < 16000; hz += 220)
+                    if (hz > 40) stray = std::max (stray, harmonicDb (x, hz, sr, 0.4, 0.5));
+            check (stray < -55, name + ", loudest folded harmonic, setting " + std::to_string (setting) + ", dB", stray, -80);
+        }
+        p.timbre = {};
+
+        const auto x = render (p, { { 0, 33, 127 } }, 0.1, sr);
+        check (peak (x, 0, (size_t) (0.0005 * sr)) < 0.02, name + " starts quietly", peak (x, 0, (size_t) (0.0005 * sr)), 0);
+        const auto ended = render (p, { { 0, 33, 127 }, { 0.2, 33, 0 } }, 1.5, sr);
+        near (name + " ends in silence", peak (ended, (size_t) (1.0 * sr), ended.size()), 0, 1e-5);
+
+        // Harmonics bars and Clean Sine still work from a sine: each bar adds the same amount to its harmonic
+        p.timbre.on = true; p.timbre.driveDb = 0; p.timbre.asymmetry = 0; p.timbre.clean = 0; p.timbre.toneHz = 12000;
+        const auto fundamental = std::pow (10.0, level (45, 1) / 20);
+        p.timbre.clean = 1.0f;
+        near ("Clean Sine adds fully to the " + name, std::pow (10.0, level (45, 1) / 20) - fundamental, 1.0, 0.06);
+        p.timbre = {};
+    }
+
+    // Overlapping notes: the cut must not click beyond the wave's own edges
+    p.wave = Wave::saw;
+    std::vector<Ev> roll;
+    for (int i = 0; i < 20; ++i) roll.push_back ({ i * 0.0537, 33, 127 });
+    const auto rolled = render (p, roll, 1.1, sr), held = render (p, { { 0, 33, 127 } }, 1.1, sr);
+    const auto a = clickiness ({ rolled.begin(), rolled.end() }, 0.02, 1.0, sr), b = clickiness ({ held.begin(), held.end() }, 0.02, 1.0, sr);
+    check (a < b + 4, "overlapping saws against one held saw, dB", a, b);
+}
+
 int main()
 {
     for (double sr : { 44100.0, 48000.0, 96000.0 })
@@ -637,6 +697,7 @@ int main()
         overlapTest (sr);
         duckClickTest (sr);
         timbreTests (sr);
+        waveTests (sr);
         filterTests (sr);
         movingFilterTests (sr);
     }
